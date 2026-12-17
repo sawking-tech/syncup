@@ -7,7 +7,7 @@ Z3 SMT proofs, an executable model, and a property-based fuzzer for the `syncup`
 ## Verified properties
 
 1. `verify_engine.py` (Z3 SMT):
-   - T1 (rule-merge semilattice) proves commutativity, associativity, and idempotence of `FilePolicy.join` over the full 6-field policy domain (`UNSAT` on counterexamples).
+   - T1 (rule-merge semilattice) proves commutativity, associativity, and idempotence of `FilePolicy.join` over the full 7-field policy domain (`UNSAT` on counterexamples).
    - T2 (strict laminarity and unique owner) checks on a 4-path bitvector model (`BitVec(4)`) that disjoint or strictly nested scopes allow no dual minimal owners (`UNSAT`), while allowing `A == B` under distinct `node_id`s yields a concrete counterexample (`SAT`).
    - T3 (hard-over-soft precedence) checks on a 7-node reference graph that hard plus compatible soft edges are `SAT`, promoting a contradiction to hard is `UNSAT`, MaxSMT drops only the contradiction (`SAT`), and hard cycles are `UNSAT`.
    - T4 (Mirsky and ASAP optimality) uses `z3.Optimize` to confirm 6 stages on the 14-node reference poset (7 with one `stage: self` singleton) and matches `slice_by_levels` across 20 random DAGs of 3 to 10 nodes.

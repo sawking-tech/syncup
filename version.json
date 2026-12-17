@@ -4,14 +4,14 @@
     "0.1.0-beta.1": {
       "headline": "Early concept beta: Proposed ADR-001 and ADR-002, engine mechanics and CLI contracts, a 13-scenario executable model, a fuzzer, and Z3 planner checks.",
       "highlights": [
-        "ADR-001 (Proposed): file properties with stricter-wins rule merging, strict scope nesting for PlanFragments, hard edges projected across unchanged nodes, soft ordering by moves, impact and compareTo, per-stage commits, and Conflicted(W3) / Conflicted(W6) for manual-only adaptation.",
+        "ADR-001 (Proposed): file properties with stricter-wins rule merging, strict scope nesting for PlanFragments, hard edges projected across unchanged nodes, soft ordering by moves, impact and priority, per-stage commits, and Conflicted(W3) / Conflicted(W6) for manual-only adaptation.",
         "ADR-002 (Proposed): read-only queries in Starlark with execution budgets, host-privileged operations gated by a local trusted call registry, path checks against flag injection, and explicit build-script risks.",
         "Specs: Z3 checks for the rule-merge semilattice (full domain), unique minimal owner (4-path model), hard-over-soft precedence (7-node MaxSMT), and Mirsky stage counts (14-node poset and 20 random DAGs), plus a 13-scenario model and a fuzzer over 400 random plans and 200 runs."
       ],
       "ru": {
         "headline": "Ранняя концепт-бета: ADR-001 и ADR-002 (предложены), механика движка и контракты CLI, исполняемая модель на 13 сценариях, фаззер и Z3-проверки планировщика.",
         "highlights": [
-          "ADR-001 (предложен): свойства файлов со слиянием по строгости, строгая вложенность областей PlanFragment, жёсткие рёбра через неизменённые узлы, мягкий порядок по переносам, impact и compareTo, коммит каждой стадии и Conflicted(W3) / Conflicted(W6) для адаптации manual-only.",
+          "ADR-001 (предложен): свойства файлов со слиянием по строгости, строгая вложенность областей PlanFragment, жёсткие рёбра через неизменённые узлы, мягкий порядок по переносам, impact и priority, коммит каждой стадии и Conflicted(W3) / Conflicted(W6) для адаптации manual-only.",
           "ADR-002 (предложен): читающие запросы на Starlark с лимитами исполнения, привилегированные операции за локальным реестром доверенных вызовов, проверка путей против подмены флагов и явные риски билд-скриптов.",
           "Спеки: Z3-проверки полурешётки слияния правил (вся область значений), единственного владельца (модель из 4 путей), приоритета жёстких связей (7-узловой MaxSMT) и числа стадий по Мирскому (14-узловой граф и 20 случайных DAG), плюс модель на 13 сценариях и фаззер на 400 случайных планах и 200 прогонах."
         ]

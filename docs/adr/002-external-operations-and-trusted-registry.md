@@ -8,7 +8,7 @@ English | [Русский](002-external-operations-and-trusted-registry.ru.md)
 
 ## Context
 
-The `syncup` core knows nothing about programming languages, build systems, or file formats ([ADR-001](001-format-agnostic-staged-merge-engine.md)). Yet a real merge run relies on domain logic at every step: building dependency graphs, ordering paths, normalizing syntax before merging, applying post-merge adaptations, repairing failures, and running verification gates.
+The `syncup` core knows nothing about programming languages, build systems, or file formats ([ADR-001](001-format-agnostic-staged-merge-engine.md)). Yet a real merge run relies on domain logic at every step: building dependency graphs, normalizing syntax before merging, applying post-merge adaptations, repairing failures, and running verification gates.
 
 Adding a dedicated core interface for each step bloats the core with special-case contracts. At the same time, operations that modify files or invoke external CLIs (`dotnet format`, `dotnet build`, custom scripts) open vectors for command substitution, flag injection via filenames, and arbitrary code execution through build scripts.
 
@@ -20,7 +20,6 @@ All external extensions register through a single contract and split into two tr
 
 - a partial plan (`PlanFragment`) for `plan_for_files`;
 - a symbol index (`SymbolIndex`) for `buildIndex`;
-- an ordering verdict (`Ordering`) for `compareTo`;
 - a stage partition (`StagePartition`) for a custom `slicer`;
 - a check outcome (`CheckResult`) for a verification gate;
 - a status (`ok`, `applied`, `stop`, or `error`) for all other host-privileged operations.
@@ -29,7 +28,7 @@ The core never parses file contents internally; it passes the requested inputs a
 
 ### Trust boundary between queries and host operations
 
-Read-only queries run during planning with zero host privileges. They see only the three in-memory snapshots (`base`, `target`, `current`) and have no disk, network, process, or environment access (`plan_for_files`, `buildIndex`, `compareTo`, custom `slicer`). Because they cannot change files, read-only queries can update alongside upstream without manual approval.
+Read-only queries run during planning with zero host privileges. They see only the three in-memory snapshots (`base`, `target`, `current`) and have no disk, network, process, or environment access (`plan_for_files`, `buildIndex`, custom `slicer`). Because they cannot change files, read-only queries can update alongside upstream without manual approval.
 
 Host-privileged operations cover every step that creates, edits, deletes, or bulk-transforms files, or invokes host CLIs across preflight checks, pre-merge normalization, structural merge, regeneration, post-merge adaptation, verification gates, and compensation rounds (phase numbers are defined in [engine mechanics](../architecture/engine.md)). Even though a verification gate returns `CheckResult`, it executes host build and test processes with filesystem side effects, so it stays in the host-privileged class.
 

@@ -25,9 +25,9 @@ flowchart LR
 ## Core properties
 
 - No shared Git history required: `base` and `target` accept directory paths (templates, code generators, vendored trees) or Git refs.
-- Files carry independent properties (`impact`, `stage`, `merge`, `gate`, `allowForce`, optional `adaptOnManual`) in a rule tree; when upstream and team rules match, the stricter value wins per property.
-- Pre-write validation runs in memory before touching disk: 100% diff coverage, node scopes never partially overlap or duplicate under distinct `node_id`s, hard edges form no cycles, and `compareTo` axioms hold.
-- Read-only queries in Starlark (`PlanFragment`, `buildIndex`, `compareTo`) inspect only three in-memory snapshots — with no disk, network, process, or clock access; host commands pass through a local trusted call registry.
+- Files carry independent properties (`impact`, `stage`, `merge`, `gate`, `allowForce`, `priority`, optional `adaptOnManual`) in a rule tree; when upstream and team rules match, the stricter value wins per property.
+- Pre-write validation runs in memory before touching disk: 100% diff coverage, node scopes never partially overlap or duplicate under distinct `node_id`s, and hard edges form no cycles.
+- Read-only queries in Starlark (`PlanFragment`, `buildIndex`) inspect only three in-memory snapshots — with no disk, network, process, or clock access; host commands pass through a local trusted call registry.
 - A failing gate pauses without rolling back the tree; developer commits between stages stay valid history, conflicts stay in the Git index for IDE merge tools, and `allowForce: false` files hold even under `--force`.
 
 ## Ecosystem

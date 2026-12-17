@@ -29,7 +29,7 @@ The `syncup` core knows nothing about programming languages, build tools, or dir
 
 ### File properties and rule merging
 
-Each classified file carries five base properties plus `adaptOnManual` for reviewing post-merge edits on `manual-only` files. Domain presets (`composable`, `structural-aggregator`, `cascading`, `mergeable`, `atomic`, `opaque`) are shorthand bundles of these properties rather than special branches in core code.
+Each classified file carries six base properties plus `adaptOnManual` for reviewing post-merge edits on `manual-only` files. Domain presets (`composable`, `structural-aggregator`, `cascading`, `mergeable`, `atomic`, `opaque`) are shorthand bundles of these properties rather than special branches in core code.
 
 | Property | Values from strictest to softest | Meaning |
 |---|---|---|
@@ -38,6 +38,7 @@ Each classified file carries five base properties plus `adaptOnManual` for revie
 | `merge` | `manual-only`, `preserve-user`, `generated`, `structural`, `auto` | Merge mode: conflict whole, keep team side, regenerate after merge, structural 3-way merge, or standard 3-way merge |
 | `gate` | `true`, `false` | Whether a verification gate runs after this stage |
 | `allowForce` | `false`, `true` | Whether `--force` may pick the upstream side on conflict |
+| `priority` | integer (higher runs earlier, unset = `0`) | Soft order within a folder or across stages: positive earlier, negative later; unset yields to any explicit number, larger wins on merge |
 | `adaptOnManual` | `false`, `true` | Whether post-merge adaptation may stage a review conflict for a `manual-only` file after manual resolution (default `false`) |
 
 Rules form a tree through `hierarchy` and `children`. An `absorbed` file joins the deepest enclosing `anchor`, while a child rule carves its scope out of its parent. Node policies inherit down to their files and aggregate up to the stage using the same merge rule.
@@ -48,7 +49,7 @@ When upstream rules and local team rules cover the same path or node, each prope
 
 Relative paths across `base`, `target`, and `current` form the shared file hierarchy. On its matched sub-hierarchy, each read-only query in Starlark returns a partial plan `PlanFragment(nodes, edges, policy, ops)` with no global stage numbers, allowing parallel evaluation.
 
-Read-only queries also provide a symbol index `buildIndex(snapshot)` across the three snapshots and an optional `compareTo(fileA, fileB)` function. From the index delta, the engine detects moved and deleted symbols for adaptation and compensation. The `compareTo` function orders any two files: `-1` places the first file earlier, `0` keeps both at the same tier, and `+1` places it later.
+Read-only queries also provide a symbol index `buildIndex(snapshot)` across the three snapshots. From the index delta, the engine detects moved and deleted symbols for adaptation and compensation.
 
 The core combines all `PlanFragment` values into one graph and splits it into stages via a pluggable read-only `slicer` (`by_levels` by default, swappable for `per_node` or a custom Starlark module). Scopes for distinct `node_id`s must be disjoint or strictly nested, which guarantees a unique minimal owner per path; this property is checked in Z3 on a 4-path model in [`spec/verify_engine.py`](../../spec/verify_engine.py).
 
@@ -63,12 +64,11 @@ Hard dependency edges project transitively across unchanged intermediate nodes b
 
 ### Pre-write plan validation
 
-Before modifying the first file, the planner checks four rules in memory.
+Before modifying the first file, the planner checks three rules in memory.
 
 1. Every path changed from `base` to `target` must land in a stage; an unclassified file stops the run and prints its path.
-2. Hard edges from the dependency graph fix mandatory ordering, while soft claims (moves, `impact`, and `compareTo`) are added afterward only when they introduce no cycle; a contradicting soft rule is dropped with a warning, and peer `subtree` files in the same folder do not order against each other.
-3. Active files are sampled to check reflexivity, antisymmetry, and transitivity of `compareTo`; an axiom failure rejects the plan naming the offending pair or triple, equal-tier nodes (`0`) stay in one `by_levels` stage, and intra-node sign disagreements are dropped with a warning.
-4. Any cycle in hard edges rejects the plan, and independent nodes break ties by path so identical inputs always yield the same plan.
+2. Hard edges from the dependency graph fix mandatory ordering, while soft claims (moves, `impact`, and `priority`) are added afterward only when they introduce no cycle; a contradicting soft rule is dropped with a warning, and peer `subtree` files in the same folder do not order against each other.
+3. Any cycle in hard edges rejects the plan, and independent nodes break ties by path so identical inputs always yield the same plan.
 
 ### Execution invariants
 
@@ -93,7 +93,7 @@ The full state diagram and numbered execution phases live in [engine mechanics](
 ## Consequences
 
 - Each supported stack needs its own rule registry and `syncup-<domain>` domain package; the core refuses to guess stage boundaries or dependencies.
-- Repositories with unclassified paths, hard cycles, duplicate scopes under distinct `node_id`s, or a broken `compareTo` block until the rule registry or query is fixed.
+- Repositories with unclassified paths, hard cycles, or duplicate scopes under distinct `node_id`s block until the rule registry or query is fixed.
 - Conflicts on `allowForce: false` files and failing gates must be resolved in place without automatic stage rollback.
 - Separating read-only queries from host-privileged operations requires an explicit trust boundary, specified in [ADR-002](002-external-operations-and-trusted-registry.md).
 
@@ -102,10 +102,6 @@ The full state diagram and numbered execution phases live in [engine mechanics](
 ### Rule registry file format and schema
 
 The exact file format (TOML, KDL, or JSON), inheritance syntax under `hierarchy`, and local override rules in `current` remain to be specified.
-
-### Sample cap for `compareTo` validation
-
-The model in [`spec/engine_model.py`](../../spec/engine_model.py) checks comparator axioms on up to 64 sorted changed files. Large monorepos will need an explicit cap and sampling strategy that bounds planning latency.
 
 ### Live Git prototype spike
 

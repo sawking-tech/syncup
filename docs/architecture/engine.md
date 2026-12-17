@@ -10,7 +10,7 @@ The core knows no file format, build tool, or directory layout. Three snapshots 
 
 | Plain rule | Formal name | Verified in |
 |---|---|---|
-| When upstream and team rules match, the stricter value wins per property | Commutative idempotent join-semilattice (`FilePolicy.join`) | [`spec/verify_engine.py`](../../spec/verify_engine.py) (T1, full 6-field policy domain) |
+| When upstream and team rules match, the stricter value wins per property | Commutative idempotent join-semilattice (`FilePolicy.join`) | [`spec/verify_engine.py`](../../spec/verify_engine.py) (T1, full 7-field policy domain) |
 | Scopes for distinct `node_id`s are disjoint or strictly nested | Strict laminar family of sets | [`spec/verify_engine.py`](../../spec/verify_engine.py) (T2, 4-path model; counterexample when `A == B`) |
 | Hard dependency edges override soft ordering claims | Hard-over-soft partial order (MaxSMT) | [`spec/verify_engine.py`](../../spec/verify_engine.py) (T3, 7-node reference graph) and [`spec/fuzz_engine.py`](../../spec/fuzz_engine.py) (400 random plans) |
 | `by_levels` slicing gives the minimum stage count by dependency depth | Mirsky's theorem and ASAP critical-path schedule in $O(V + E)$ | [`spec/verify_engine.py`](../../spec/verify_engine.py) (T4, 14-node poset and 20 random DAGs) and [`spec/fuzz_engine.py`](../../spec/fuzz_engine.py) |
@@ -24,19 +24,19 @@ Each layer refines the previous one and never breaks a hard edge laid earlier: a
 flowchart LR
     L1["L1: Structure (PlanFragment, hard edges)"] --> L2["L2: Rule registry and policy tree"]
     L2 --> L3["L3: Diff kinds (Add, Update, Delete)"]
-    L3 --> L4["L4: Soft order (moves, impact, compareTo)"]
+    L3 --> L4["L4: Soft order (moves, impact, priority)"]
     L4 --> L5["L5: Pre-write validation"]
 ```
 
 - `L1` (structure) collects `PlanFragment` values from read-only queries in Starlark, merges them under strict scope nesting, and projects hard edges transitively across unchanged intermediate nodes.
-- `L2` (rule registry) resolves file properties (`impact`, `stage`, `merge`, `gate`, `allowForce`, `adaptOnManual`) by taking the stricter value per property; node policies inherit down to their files.
+- `L2` (rule registry) resolves file properties (`impact`, `stage`, `merge`, `gate`, `allowForce`, `priority`, `adaptOnManual`) by taking the stricter value per property; node policies inherit down to their files.
 - `L3` (diff kinds) labels each changed path as `Add`, `Update`, or `Delete`; an `Add` where `current` already holds a different file creates an Add/Add conflict.
-- `L4` (soft order) adds move edges from `IndexDelta` (destination before old home), then `impact` (`repo` and `subtree`), and finally `compareTo`, dropping any edge that would conflict with a higher-priority edge.
-- `L5` (validation) checks 100% diff coverage, hard-edge acyclicity, comparator axioms, `slicer` output, and coverage of every operation in the local trusted call registry before disk writes begin.
+- `L4` (soft order) adds move edges from `IndexDelta` (destination before old home), then `impact` (`repo` and `subtree`), and finally `priority`, dropping any edge that would conflict with a higher-priority edge.
+- `L5` (validation) checks 100% diff coverage, hard-edge acyclicity, `slicer` output, and coverage of every operation in the local trusted call registry before disk writes begin.
 
-### The `compareTo` function
+### Rule-registry priority
 
-`compareTo(fileA, fileB)` returns `-1`, `0`, or `+1` for any two files: a file closer to the leaves of the dependency graph (`src/common/...`) returns `-1` against a consumer (`src/services/...`), and `0` marks an equal tier. Between two active nodes, the core adds a soft edge when all file pairs agree on sign; intra-pair disagreement is reported and ignored. Returning `0` adds no edge, keeping equal-tier nodes in one `by_levels` stage. In [`spec/engine_model.py`](../../spec/engine_model.py), strict weak ordering axioms are checked on up to 64 sorted changed files.
+`priority` is an integer rule property (file classes can supply defaults, unset resolves to `0`): positive values merge earlier (`global.json: 20`, `Directory.Build.props: 10`), while negative values move to later stages (`All.sln: -10`). During rule merging (`FilePolicy.join`), an explicit integer overrides an unset value and the larger integer wins between two explicit values. In `L4`, nodes with different resolved `priority` get a soft edge from the lower priority to the higher one, while equal-priority nodes stay batched in one `by_levels` stage.
 
 ### Plan validity criteria (C1-C6)
 
@@ -92,5 +92,5 @@ Expected failures print a single line naming the problem and remedy, without a s
 | Code | Meaning |
 |---|---|
 | `0` | All stages merged and verified |
-| `1` | Plan validation failure (unclassified path, hard cycle, duplicate scope, broken comparator, invalid rule registry, operation missing from the trusted call registry) or failing gate (`PausedOnGate`) |
+| `1` | Plan validation failure (unclassified path, hard cycle, duplicate scope, invalid rule registry, operation missing from the trusted call registry) or failing gate (`PausedOnGate`) |
 | `2` | Unresolved Git index conflicts (`Conflicted(W3)` or `Conflicted(W6)`), listing `allowForce: false` files and their `rationale` |
