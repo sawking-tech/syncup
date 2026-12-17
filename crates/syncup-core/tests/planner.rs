@@ -202,9 +202,9 @@ fn planner_rejects_invalid_graphs_and_bad_slicers(#[case] case: PlanErrorCase) {
     };
 
     match case {
-        PlanErrorCase::DuplicateScope => assert!(matches!(err, CoreError::DuplicateScope { .. })),
+        PlanErrorCase::DuplicateScope => assert!(matches!(err, CoreError::DuplicateScope(_))),
         PlanErrorCase::NonNestedOverlap => {
-            assert!(matches!(err, CoreError::NonNestedOverlap { .. }))
+            assert!(matches!(err, CoreError::NonNestedOverlap(_)))
         }
         PlanErrorCase::UnclassifiedPath => {
             assert!(matches!(err, CoreError::UnclassifiedPaths { paths } if paths == vec!["b.txt"]))
@@ -225,6 +225,26 @@ fn planner_rejects_invalid_graphs_and_bad_slicers(#[case] case: PlanErrorCase) {
             assert!(matches!(err, CoreError::InvalidSlicer(_)), "got {err:?}")
         }
     }
+}
+
+#[test]
+fn core_error_stays_below_clippy_large_err_threshold_and_formats_scope_conflict() {
+    assert!(
+        std::mem::size_of::<CoreError>() < 128,
+        "CoreError must stay under 128 bytes to satisfy clippy::result_large_err, got {}",
+        std::mem::size_of::<CoreError>()
+    );
+    let conflict = syncup_core::ScopeConflict {
+        node_a: "a".into(),
+        sources_a: vec!["s1".into()],
+        node_b: "b".into(),
+        sources_b: vec!["s2".into()],
+        paths: vec!["p.txt".into()],
+    };
+    let dup = CoreError::DuplicateScope(Box::new(conflict.clone())).to_string();
+    let overlap = CoreError::NonNestedOverlap(Box::new(conflict)).to_string();
+    assert!(dup.contains("duplicate scope with distinct node IDs 'a'"));
+    assert!(overlap.contains("non-nested partial overlap between nodes 'a'"));
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub use diagnostics::{
     LogFormatter, LogGuard, LogLevel, LogRecord, LogSettings, LogTarget, SpanRecord, LOGS_FOLDER,
     LOG_ENV_VAR, LOG_FILE_ENV_VAR, LOG_FILE_PREFIX, LOG_FORMAT_ENV_VAR, MAX_RETAINED_LOGS,
 };
-pub use error::CoreError;
+pub use error::{CoreError, ScopeConflict};
 pub use executor::{ApplyOptions, Engine, EngineBuilder, ExitCode, RunOutcome, StatusSummary};
 pub use git::{GitRepo, TextMergeOutcome};
 pub use journal::{

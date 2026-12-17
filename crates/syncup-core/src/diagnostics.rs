@@ -809,8 +809,8 @@ pub fn log_core_error(err: &CoreError) {
     let kind = match err {
         CoreError::InvalidPath { .. } => "invalid_path",
         CoreError::PathEscape { .. } => "path_escape",
-        CoreError::DuplicateScope { .. }
-        | CoreError::NonNestedOverlap { .. }
+        CoreError::DuplicateScope(_)
+        | CoreError::NonNestedOverlap(_)
         | CoreError::UnclassifiedPaths { .. }
         | CoreError::CycleDetected { .. }
         | CoreError::InvalidSlicer(_) => "planner",

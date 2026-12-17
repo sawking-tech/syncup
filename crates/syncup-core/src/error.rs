@@ -1,5 +1,16 @@
 use std::path::PathBuf;
 
+/// Detailed scope conflict metadata for [`CoreError::DuplicateScope`] and
+/// [`CoreError::NonNestedOverlap`], boxed to keep [`CoreError`] compact on the stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeConflict {
+    pub node_a: String,
+    pub sources_a: Vec<String>,
+    pub node_b: String,
+    pub sources_b: Vec<String>,
+    pub paths: Vec<String>,
+}
+
 /// Errors returned by the format-agnostic `syncup` core engine.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -9,23 +20,25 @@ pub enum CoreError {
     #[error("path '{path}' escapes repository root '{root}'")]
     PathEscape { path: String, root: PathBuf },
 
-    #[error("duplicate scope with distinct node IDs '{node_a}' ({sources_a:?}) and '{node_b}' ({sources_b:?}) on paths {paths:?}")]
-    DuplicateScope {
-        node_a: String,
-        sources_a: Vec<String>,
-        node_b: String,
-        sources_b: Vec<String>,
-        paths: Vec<String>,
-    },
+    #[error(
+        "duplicate scope with distinct node IDs '{}' ({:?}) and '{}' ({:?}) on paths {:?}",
+        .0.node_a,
+        .0.sources_a,
+        .0.node_b,
+        .0.sources_b,
+        .0.paths
+    )]
+    DuplicateScope(Box<ScopeConflict>),
 
-    #[error("non-nested partial overlap between nodes '{node_a}' ({sources_a:?}) and '{node_b}' ({sources_b:?}) on paths {overlap:?}")]
-    NonNestedOverlap {
-        node_a: String,
-        sources_a: Vec<String>,
-        node_b: String,
-        sources_b: Vec<String>,
-        overlap: Vec<String>,
-    },
+    #[error(
+        "non-nested partial overlap between nodes '{}' ({:?}) and '{}' ({:?}) on paths {:?}",
+        .0.node_a,
+        .0.sources_a,
+        .0.node_b,
+        .0.sources_b,
+        .0.paths
+    )]
+    NonNestedOverlap(Box<ScopeConflict>),
 
     #[error("unclassified diff paths: {paths:?}")]
     UnclassifiedPaths { paths: Vec<String> },

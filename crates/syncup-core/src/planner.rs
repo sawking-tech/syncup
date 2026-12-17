@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, ScopeConflict};
 use crate::ops::{Phase, TrustedRegistry};
 use crate::path_safety::normalize_rel_path;
 use crate::policy::{FilePolicy, Impact, StageKind};
@@ -328,23 +328,23 @@ impl Planner {
                 let pi = &merged_nodes[ni];
                 let pj = &merged_nodes[nj];
                 if !pi.is_empty() && pi == pj {
-                    return Err(CoreError::DuplicateScope {
+                    return Err(CoreError::DuplicateScope(Box::new(ScopeConflict {
                         node_a: ni.clone(),
                         sources_a: node_sources[ni].iter().cloned().collect(),
                         node_b: nj.clone(),
                         sources_b: node_sources[nj].iter().cloned().collect(),
                         paths: pi.iter().cloned().collect(),
-                    });
+                    })));
                 }
                 let inter: BTreeSet<String> = pi.intersection(pj).cloned().collect();
                 if !(inter.is_empty() || pi.is_subset(pj) || pj.is_subset(pi)) {
-                    return Err(CoreError::NonNestedOverlap {
+                    return Err(CoreError::NonNestedOverlap(Box::new(ScopeConflict {
                         node_a: ni.clone(),
                         sources_a: node_sources[ni].iter().cloned().collect(),
                         node_b: nj.clone(),
                         sources_b: node_sources[nj].iter().cloned().collect(),
-                        overlap: inter.into_iter().collect(),
-                    });
+                        paths: inter.into_iter().collect(),
+                    })));
                 }
             }
         }
