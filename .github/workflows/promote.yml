@@ -1,17 +1,17 @@
 name: Promote
 
-# Fast-forwards dev to trunk or trunk to master without rewriting commit SHAs or signatures.
+# Fast-forwards a feature branch to dev, dev to trunk, or trunk to master without rewriting commit SHAs or signatures.
 # Moving master tags v<version> and publishes a GitHub release.
 
 on:
   workflow_dispatch:
     inputs:
       source:
-        description: Source branch (dev or trunk)
+        description: Source branch (feature branch, dev, or trunk)
         required: true
         default: dev
       target:
-        description: Target branch (trunk or master)
+        description: Target branch (dev, trunk, or master)
         required: true
         default: trunk
 
@@ -32,7 +32,7 @@ jobs:
       TARGET: ${{ inputs.target }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -41,9 +41,21 @@ jobs:
           set -euo pipefail
           git check-ref-format --branch "$SOURCE" >/dev/null
           git check-ref-format --branch "$TARGET" >/dev/null
-          case "$SOURCE->$TARGET" in
-            "dev->trunk"|"trunk->master") ;;
-            *) echo "::error::promote goes dev -> trunk or trunk -> master, not $SOURCE -> $TARGET"; exit 1 ;;
+          [ "$SOURCE" != "$TARGET" ] || { echo "::error::source and target are the same branch ($SOURCE)"; exit 1; }
+          case "$TARGET" in
+            dev)
+              case "$SOURCE" in
+                dev|trunk|master)
+                  echo "::error::promote to dev expects a feature branch, not $SOURCE"
+                  exit 1 ;;
+              esac ;;
+            trunk)
+              [ "$SOURCE" = "dev" ] || { echo "::error::promote to trunk goes from dev, not $SOURCE"; exit 1; } ;;
+            master)
+              [ "$SOURCE" = "trunk" ] || { echo "::error::promote to master goes from trunk, not $SOURCE"; exit 1; } ;;
+            *)
+              echo "::error::promote targets dev, trunk, or master, not $TARGET"
+              exit 1 ;;
           esac
 
           git fetch -q --tags origin "+refs/heads/$SOURCE:refs/remotes/origin/$SOURCE"
@@ -72,13 +84,8 @@ jobs:
             fi
           fi
 
-          # 2. Verify CI passed on source HEAD: the latest run of each required check decides
-          ci_status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.name == "One style" or .name == "Formal specs")]
-              | group_by(.name) | map(max_by(.started_at) | {name, conclusion})')
-          echo "CI check conclusions on ${sha:0:7}: $ci_status"
-          echo "$ci_status" | jq -e 'length == 2 and all(.conclusion == "success")' >/dev/null \
-            || { echo "::error::required CI checks did not succeed on $SOURCE (${sha:0:7})"; exit 1; }
+          # 2. Verify all required checks and head signature via the fast-forward barrier
+          bash "$GITHUB_WORKSPACE/scripts/wait-for-checks.sh" "$GITHUB_REPOSITORY" "$TARGET" "$SOURCE" 40
 
       - name: Fast-forward target
         run: |

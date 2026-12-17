@@ -2,20 +2,91 @@ name: CI
 
 on:
   push:
-    branches: [dev, trunk, master]
+    branches: [master]
   pull_request:
     branches: [dev, trunk, master]
+  workflow_dispatch:
+    inputs:
+      coverage:
+        description: Force Rust branch coverage measurement regardless of changed paths
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      coverage:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    name: Scope
+    runs-on: ubuntu-24.04
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+      specs: ${{ steps.filter.outputs.specs }}
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: filter
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "specs=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git fetch -q origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
+          changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          specs=false
+          rust=false
+          docs_only=true
+
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in
+              docs/*|*.md|README*)
+                ;;
+              spec/*)
+                docs_only=false
+                specs=true
+                ;;
+              crates/*|Cargo.toml|Cargo.lock|scripts/check-coverage.py|.github/workflows/*)
+                docs_only=false
+                rust=true
+                specs=true
+                ;;
+              *)
+                docs_only=false
+                rust=true
+                specs=true
+                ;;
+            esac
+          done <<< "$changed"
+
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "specs=$specs" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
   style:
     name: One style
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Check style and version.json
@@ -23,23 +94,127 @@ jobs:
 
   specs:
     name: Formal specs
+    needs: [scope]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Skip specs on docs-only pull request
+        if: needs.scope.outputs.specs != 'true'
+        run: 'echo "Docs-only change - formal spec execution skipped."'
+      - uses: actions/checkout@v7
+        if: needs.scope.outputs.specs == 'true'
+      - uses: actions/setup-python@v7
+        if: needs.scope.outputs.specs == 'true'
         with:
           python-version: "3.12"
       - name: Install Z3 solver
+        if: needs.scope.outputs.specs == 'true'
         run: pip install --quiet z3-solver
       - name: Run Z3 engine verification, Python models, and fuzzer
+        if: needs.scope.outputs.specs == 'true'
         run: |
           python spec/verify_engine.py
           python spec/engine_model.py
           python spec/fuzz_engine.py
           python spec/plan_automaton.py
           python spec/plan_generator.py
-      - name: Run Rust checks when Cargo.toml exists
-        if: hashFiles('Cargo.toml') != ''
+
+  rust-fast:
+    name: Rust fast
+    needs: [scope]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Skip Rust fast checks when no Rust code changed
+        if: needs.scope.outputs.rust != 'true'
+        run: 'echo "No Rust/workflow changes - rust-fast skipped."'
+      - uses: actions/checkout@v7
+        if: needs.scope.outputs.rust == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.scope.outputs.rust == 'true'
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        if: needs.scope.outputs.rust == 'true'
+      - name: Check formatting
+        if: needs.scope.outputs.rust == 'true'
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        if: needs.scope.outputs.rust == 'true'
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run unit and isolated Git integration tests
+        if: needs.scope.outputs.rust == 'true'
+        run: cargo test --all-targets
+
+  rust-os:
+    name: Rust (${{ matrix.os }})
+    needs: [scope]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Skip cross-OS Rust checks when no Rust code changed
+        if: needs.scope.outputs.rust != 'true'
+        run: 'echo "No Rust/workflow changes - rust-os skipped."'
+      - uses: actions/checkout@v7
+        if: needs.scope.outputs.rust == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.scope.outputs.rust == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: needs.scope.outputs.rust == 'true'
+      - name: Run tests on ${{ matrix.os }}
+        if: needs.scope.outputs.rust == 'true'
+        run: cargo test --all-targets
+
+  rust:
+    name: Rust checks
+    needs: [scope, rust-fast, rust-os]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify fast Ubuntu and cross-OS checks succeeded
         run: |
-          cargo fmt --all -- --check
-          cargo test --all-targets
+          if [ "${{ needs.rust-fast.result }}" != "success" ] || [ "${{ needs.rust-os.result }}" != "success" ]; then
+            echo "::error::rust-fast (${{ needs.rust-fast.result }}) or rust-os (${{ needs.rust-os.result }}) failed"
+            exit 1
+          fi
+
+  coverage:
+    name: Branch coverage
+    needs: [scope]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Skip branch coverage when no Rust code changed
+        if: inputs.coverage != true && needs.scope.outputs.rust != 'true'
+        run: 'echo "No Rust/workflow changes - coverage skipped."'
+      - uses: actions/checkout@v7
+        if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
+      - uses: dtolnay/rust-toolchain@nightly
+        if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+        if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
+        with:
+          key: nightly-cov
+      - name: Measure LLVM branch coverage
+        if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
+        run: |
+          mkdir -p target/llvm-cov
+          cargo +nightly llvm-cov --no-report --workspace --all-targets --branch
+          cargo +nightly llvm-cov report --branch --json --summary-only --output-path target/llvm-cov/summary.json
+          cargo +nightly llvm-cov report --branch --html --output-dir target/llvm-cov/html
+      - name: Check branch coverage threshold and write step summary
+        if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
+        env:
+          COVERAGE_MIN_BRANCH: ${{ vars.COVERAGE_MIN_BRANCH || '70' }}
+        run: python scripts/check-coverage.py --input target/llvm-cov/summary.json
+      - uses: actions/upload-artifact@v7
+        if: always() && (inputs.coverage == true || needs.scope.outputs.rust == 'true')
+        with:
+          name: coverage
+          path: target/llvm-cov/
+          if-no-files-found: ignore
+          retention-days: 30
