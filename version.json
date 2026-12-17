@@ -4,16 +4,16 @@
     "0.1.0-beta.1": {
       "headline": "Early concept beta: Proposed ADR-001, generalized engine architecture, initial CLI contracts, and Z3 formal planner verification.",
       "highlights": [
-        "ADR-001 (Proposed / Concept): format-agnostic 5-atom rule registry, rule tree lattice, pre-write validation, and open architectural questions (external modules/scripts deferred to a dedicated ADR).",
-        "Generalized engine mechanics and initial CLI contracts: layered plan derivation (L1-L5), criteria C1-C6, and persistent non-rollback saga state machine.",
-        "Executable Z3 SMT specification verifying 5-atom lattice axioms, antichain minimum stage count, hard-over-soft order dominance, and single-consumer coupling constraints."
+        "ADR-001 (Proposed / Concept): five file properties, rule tree merging (stricter wins), pre-write validation, and open architectural questions (external modules and scripts deferred to a dedicated ADR).",
+        "Generalized engine mechanics and initial CLI contracts: layered plan derivation (L1-L5), criteria C1-C6, and disk-backed state machine without rollback on red gates.",
+        "Executable Z3 SMT specification verifying rule-merge axioms (commutativity, associativity, idempotence), depth-level minimum stages, hard-over-soft order dominance, and single-consumer coupling constraints."
       ],
       "ru": {
-        "headline": "Ранняя концепт-бета: ADR-001 (на принятии), обобщённая архитектура движка, черновик контрактов CLI и формальная Z3-верификация.",
+        "headline": "Ранняя концепт-бета: ADR-001 (предложен), обобщённая архитектура движка, черновик контрактов CLI и формальная Z3-верификация.",
         "highlights": [
-          "ADR-001 (Proposed / Концепт): независимый от форматов реестр из 5 свойств файла, дерево правил, проверка плана до первой записи и открытые вопросы (внешние модули и скрипты вынесены в отдельный ADR).",
-          "Обобщённая механика движка и черновик контрактов CLI: послойный вывод плана (L1-L5), критерии C1-C6 и пошаговая сага на диске без отката на красном гейте.",
-          "Исполняемая Z3 SMT-спецификация: проверка правил слияния 5 свойств, минимума стадий по уровням графа, приоритета жёстких зависимостей и связности файлов с одним потребителем."
+          "ADR-001 (предложен / концепт): пять свойств файла, слияние правил по строгости, проверка плана до первой записи и открытые вопросы (внешние модули и скрипты вынесены в отдельный ADR).",
+          "Обобщённая механика движка и черновик контрактов CLI: пять слоёв планирования (L1-L5), критерии C1-C6 и автомат состояний на диске без отката на красном гейте.",
+          "Исполняемая Z3 SMT-спецификация: проверка свойств слияния правил, минимума стадий по уровням графа, приоритета жёстких зависимостей и связности файлов с одним потребителем."
         ]
       }
     }

@@ -2,62 +2,59 @@
 
 English | [Русский](engine.ru.md)
 
-How `syncup` derives a stage plan from three tree snapshots and executes it step by step. The architectural rationale and open design questions live in [ADR-001](../adr/001-format-agnostic-staged-merge-engine.md).
+How `syncup` builds a stage plan from three snapshots and runs it step by step. Rationale and open questions live in [ADR-001](../adr/001-format-agnostic-staged-merge-engine.md).
 
-## 1. The four-pattern shape
+## 1. Four components of the core
 
-The core is structured around four patterns, from the outside in:
-
-| Pattern | Responsibility | In `syncup` |
+| Component | Job | In `syncup` |
 |---|---|---|
-| Strategy | What to do for a file classification | How a file cuts the plan, how conflicts settle, pre-merge layout normalization, deterministic adaptation, verification gate, and inferred repair |
-| Builder | Assemble the plan by explicit phases | `PlanBuilder`: `From(base)`, `To(target)`, `Over(current)`, `WithRegistry`, `DeriveLayers`, `Validate`, `Build` |
-| DAG / Composite | The plan itself | Nodes carrying paths, resolved atoms, a `gate` flag, and optional child nodes; cyclic hard edges refuse the plan before any write |
-| Persistent saga | Carry the plan across steps, conflicts, failures, and restarts | A disk-backed state machine per branch so a run survives process crashes, conflict resolution, and manual fixes |
+| Strategy | What to do with a classified file | Stage slicing, conflict handling, pre-merge formatting, deterministic adaptation, verification gate, and inferred repair |
+| Builder | Assemble the plan in fixed steps | `From(base)`, `To(target)`, `Over(current)`, `WithRegistry`, `DeriveLayers`, `Validate`, `Build` |
+| Stage DAG | The plan itself | Nodes holding paths, resolved properties, a `gate` flag, and optional child nodes; cyclic hard edges refuse the plan before any write |
+| Disk-backed state machine | Run the plan across pauses and restarts | Journaled state per branch so a run survives crashes, conflict resolution, and manual fixes |
 
-The core names no file format, build tool, or directory layout. Three inputs enter the planner: `base` (upstream baseline), `target` (upstream destination), and `current` (live working tree plus the merged rule registry). Stages, ordering, gates, and conflict policies derive from those inputs and domain resolvers.
+The core knows no file format, build tool, or folder layout. Three snapshots (`base`, `target`, `current`) and the merged rule registry enter the planner; stages, order, gates, and conflict rules derive from them and domain resolvers.
 
-## 2. Layered plan derivation (L1-L5)
+## 2. Five planning layers (L1-L5)
 
-Plan construction composes five deterministic layers. Each layer refines the plan produced by the previous layers: it can add a stage, refine order inside a stage, or annotate merge behavior, **without violating any hard edge laid by an earlier layer** (a contradiction is reported and dropped instead of creating a cycle).
+Plan construction composes five deterministic layers. Each layer refines the previous one and never violates a hard edge laid earlier (a contradiction is reported and dropped instead of forming a cycle).
 
 ```text
-L1  Structure   Dependency graph and containment hierarchy supplied by domain
-                resolvers (modules, packages, or workspace units).
-                Independent nodes form antichain levels by topological depth.
-L2  Registry    Five-atom rule tree (impact, stage, merge, gate, allowForce).
-                Joins upstream and local rules per atom (stricter wins).
+L1  Structure   Dependency graph and containment hierarchy from domain
+                resolvers (modules, packages, workspace units).
+                Independent nodes group by topological depth.
+L2  Registry    Five-property rule tree (impact, stage, merge, gate, allowForce).
+                Merges upstream and local rules per property (stricter wins).
                 Hoists global prerequisites, marks structural aggregators
-                (written rather than text-merged), and attaches gates.
-L3  Diff kinds  Classifies each changed path as Add, Update, or Delete.
-                Pure additions cannot conflict with local edits; deleted
-                nodes leave only after their last consumer is rewired.
-L4  Moves       Rename/move index between base and target adds ordering edges
-                (destination arrives before source departs) where they do not
-                contradict L1 hard edges.
-L5  Assertion   Validates 100% diff coverage, acyclicity, comparator axioms
-                (antisymmetry and transitivity), and names all deletions
-                before a single byte is written to disk.
+                (written instead of text-merged), and sets gates.
+L3  Diff kinds  Marks each changed path as Add, Update, or Delete.
+                Additions cannot conflict with local edits; deleted nodes
+                leave only after their last consumer is rewired.
+L4  Moves       Rename/move pairs between base and target add ordering edges
+                (destination before source) when they do not contradict L1.
+L5  Assertion   Checks 100% diff coverage, acyclicity, comparator axioms
+                (antisymmetry and transitivity), and lists deletions before
+                writing to disk.
 ```
 
-### Planning criteria (C1-C6)
+### Criteria for a valid plan (C1-C6)
 
-| # | Criterion | Statement |
+| # | Criterion | Rule |
 |---|---|---|
-| C1 | Prerequisites first | No node precedes the global configuration or dependency definitions required to restore or validate it |
-| C2 | Arrival before departure | No stage removes a symbol or file from its old home before its destination stage has merged |
+| C1 | Prerequisites first | No node precedes the global config or dependency definitions it needs |
+| C2 | Arrival before departure | No stage removes a symbol or file from its old home before its new home merges |
 | C3 | Dependency before consumer | A node merges before any node that depends on it |
-| C4 | Additions never conflict | A path of kind `Add` meets no local edit by definition |
-| C5 | Determinism | Identical `(base, target, current, registry)` inputs yield the exact same plan; unordered ties break by path |
-| C6 | Green gated prefixes | After every gated stage prefix, the repository passes its assigned verification gate |
+| C4 | Additions do not conflict | A path of kind `Add` meets no local edit by definition |
+| C5 | Determinism | Identical inputs produce the same plan; ties break by path |
+| C6 | Green gated prefixes | After every gated stage prefix, the repository passes its verification gate |
 
-## 3. Persistent saga state machine
+## 3. Execution state machine
 
-Execution is a state machine over plan nodes, not a stateless loop.
+Execution is a state machine over plan nodes, persisted on disk per branch.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Merging : plan validated and journaled
+    [*] --> Merging : plan validated and saved
     Merging --> Conflicted : index conflict
     Merging --> Adapting : clean merge
     Conflicted --> Adapting : --continue (conflicts resolved)
@@ -70,34 +67,26 @@ stateDiagram-v2
     Committed --> [*] : last node (journal removed)
 ```
 
-### Stage phases
-
 For each node in plan order:
 
-1. `Merging` applies the three-way delta (`base` to `target` over `current`) for the node's paths. Files changed on both sides pass through any registered pre-merge layout normalizer so formatting alone does not cause conflicts. Unresolved conflicts stay as unmerged entries in the Git index (`MERGE_HEAD`); the run records the conflict set and stops in `Conflicted`.
-2. `Adapting` runs on every node after a clean or resolved merge, applying deterministic adjustments derived solely from `base` and `target` (moved-symbol rewrites or structural aggregator updates) with no guesses or prompts.
-3. `Checking` runs the verification gate assigned to the node (or skips it if ungated or `--no-gate`). The final node of a plan is always checked unless explicitly skipped. Inside `Checking`, domain strategies can propose revertible inferred-repair rounds ordered by certainty, dropping ambiguous or cycle-creating repairs before prompting.
-4. `Advising` prints actionable hints for failures that neither adaptation nor inferred repair resolved, naming the exact high-blast-radius files touched in the stage.
-5. On green, the stage moves to `Committed` and advances; on red after `Advising`, the saga enters `PausedOnGate` **without rolling back the working tree**.
+1. `Merging` applies the three-way delta (`base` to `target` over `current`) for the node's paths. Files changed on both sides pass through any registered pre-merge formatter so layout differences alone do not conflict. Unresolved conflicts stay in the Git index (`MERGE_HEAD`); the run saves the conflict list and stops in `Conflicted`.
+2. `Adapting` runs after a clean or resolved merge and applies deterministic edits derived from `base` and `target` (moved-symbol rewrites or structural aggregator updates) with no prompts.
+3. `Checking` runs the stage verification gate (skipped if ungated or `--no-gate`; the final node is always checked unless skipped). On failure, domain strategies can propose revertible inferred-repair rounds, dropping ambiguous or cycle-creating proposals before prompting.
+4. `Advising` prints hints for remaining failures and names the wide-blast files touched in the stage.
+5. On green, the stage moves to `Committed` and advances; on red after `Advising`, the run enters `PausedOnGate` without rolling back the tree.
 
-### Journal and resume (`--continue`)
+### Journal and `--continue`
 
-The validated plan and current saga state persist on disk (scoped per branch, excluded from Git). Subsequent runs read the stored plan instead of re-deriving it, so manual edits between stages cannot shift paths across stages.
+The plan and current state live on disk (per branch, excluded from Git). Later runs read the saved plan instead of re-deriving it, so manual edits between stages do not shift paths across stages.
 
-`--continue` verifies three preconditions before advancing:
+`--continue` checks three conditions before advancing: no Git merge is open, the saved journal is intact, and (when leaving `PausedOnGate`) the verification gate now passes. A moved `HEAD` is valid: developer commits between stages stay in history, and the next stage merges over them.
 
-1. No Git merge is open with unmerged index entries.
-2. The persisted saga state is intact and matches the stored plan.
-3. When resuming from `PausedOnGate`, the stage's verification gate passes.
+## 4. Exit codes
 
-A moved `HEAD` is never an error: commits made by the developer while fixing a paused stage are legal history, and the next stage merges cleanly over them.
+Expected failures print a one-line problem and remedy, never a stack trace.
 
-## 4. Expected outcomes and exit codes
-
-Expected failures print a one-line problem statement and remedy, never a stack trace.
-
-| Outcome | Exit code |
+| Code | Meaning |
 |---|---|
-| All stages merged and verified | `0` |
-| Validation error (unclassified path, cycle, broken comparator axiom, invalid registry) or failed verification gate (`PausedOnGate`) | `1` |
-| Unresolved Git index conflicts (`Conflicted`), with `allowForce: false` files and their `rationale` | `2` |
+| `0` | All stages merged and verified |
+| `1` | Plan validation failure (unclassified path, cycle, broken comparator, invalid registry) or failed gate (`PausedOnGate`) |
+| `2` | Unresolved Git index conflicts (`Conflicted`), with `allowForce: false` files and their `rationale` |

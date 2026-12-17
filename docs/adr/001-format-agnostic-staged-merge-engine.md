@@ -1,101 +1,97 @@
-# ADR-001: Format-agnostic staged merge engine — five-atom registry, rule tree, and isolated resolvers
+# ADR-001: Staged merge engine independent of file formats
 
 English | [Русский](001-format-agnostic-staged-merge-engine.ru.md)
 
-**Status:** Proposed (Concept / Early Beta), 2026-12-17 — high-level concept open for internal contradiction audit before implementation; external modules and scripts are deferred to a separate ADR.
+**Status:** Proposed (concept, `0.1.0-beta.1`), 2026-12-17. Open to finding internal contradictions before implementation; external modules and scripts are deferred to a separate ADR.
 
 **Author:** Vladimir Savkin
 
 ## Context
 
-Software repositories often receive updates from an external source — a project template, a code generator, a shared platform skeleton, or a vendored layout — that shares no Git commit history with the target repository. Applying the delta from `base` to `target` over a modified working tree (`current`) as a single monolithic merge mixes localized edits with high-blast-radius files: root build configurations, central dependency lockfiles, workspace manifests, and global linter or formatter rules.
+Projects often take updates from an external source — a template, a code generator, or a shared skeleton — that shares no Git commit history with the working repository. Merging the delta from `base` to `target` over a modified tree (`current`) in one patch mixes local changes with files that have a wide blast radius: root build configs, central dependency files, workspace manifests, and global formatter rules.
 
-When a high-blast-radius file merges poorly, errors surface across unrelated parts of the repository, far from the file that caused them. Existing template updaters either merge everything at once or hardcode folder names and file formats inside the tool binary. Hardcoded layout rules break as soon as a repository deviates from the expected directory tree, and cannot explain why a given file landed in a given stage.
+When one wide-blast file merges poorly, errors appear across unrelated parts of the repository, far from the file that caused them. Existing updaters either apply one monolithic patch or hardcode folder names and file formats inside the binary. Hardcoded rules break as soon as a repository changes its layout, and cannot answer why a given file landed in a given stage.
 
-## Decision (Proposed)
+## Proposed decision
 
-Separate two concerns: **what a file is** (declarative data in a registry) and **what the engine does with it** (format-agnostic planning and execution).
+Keep two things separate: **what a file is** (facts in a registry) and **what the engine does with it** (planning and staged execution).
 
-The `syncup` core knows no programming languages, build systems, or folder conventions. It reads three in-memory tree snapshots (`base`, `target`, `current`) and a merged rule registry, derives a deterministic acyclic execution graph before writing a single byte, and runs that graph as a persistent state machine.
+The `syncup` core names no programming language, build tool, or directory layout. Given three snapshots (`base`, `target`, `current`) and a merged rule registry, it derives a deterministic acyclic stage graph in memory before touching disk, then runs that graph as a state machine persisted per branch.
 
-### 1. Five independent atoms and lattice join
+### 1. Five file properties and rule merging
 
-Every classified file is described by five independent properties (atoms). Domain presets (like `composable`, `structural-aggregator`, `cascading`, `mergeable`, `atomic`, `opaque`) are shorthand combinations of these five atoms rather than hardcoded engine branches.
+Each classified file carries five independent properties (atoms). Domain classes (such as `composable`, `structural-aggregator`, `cascading`, `mergeable`, `atomic`, `opaque`) are shorthand presets of these five properties rather than branches in core code.
 
-| Atom | Values, strictest first | Semantics |
+| Property | Values (strictest first) | Meaning |
 |---|---|---|
-| `impact` | `both`, `horizontal`, `vertical`, `none` | Reach of a break in this file: entire repository, sibling nodes, subtree below it, or itself only |
-| `stage` | `self`, `anchor`, `absorbed` | Owns an isolated stage, owns a batch stage, or merges inside its enclosing anchor's batch |
+| `impact` | `both`, `horizontal`, `vertical`, `none` | Reach of a break in this file: whole repository, sibling units, subtree below it, or itself only |
+| `stage` | `self`, `anchor`, `absorbed` | Own stage, owner of a batch stage, or absorbed into its enclosing anchor's batch |
 | `merge` | `manual-only`, `preserve-user`, `structural`, `auto` | How a three-way conflict on this file is settled |
-| `gate` | `true`, `false` | Whether the stage touching this file must pass a verification check before the next stage starts |
-| `allowForce` | `false`, `true` | Whether `--force` is allowed to overwrite a conflict with the upstream side |
+| `gate` | `true`, `false` | Whether the stage touching this file runs a verification check before the next stage starts |
+| `allowForce` | `false`, `true` | Whether `--force` can take the upstream side on conflict |
 
-Rules form a hierarchy (`hierarchy` and `children`). An `absorbed` path belongs to the deepest `anchor` whose scope covers it; a child rule carves its territory out of its parent.
+Rules form a tree (`hierarchy` and `children`). An `absorbed` file belongs to the deepest `anchor` covering its path; a child rule carves its scope out of its parent.
 
-Upstream rules and local team overrides join **atom by atom as a join-semilattice**, where the stricter value always wins on each atom independently. A team can tighten `allowForce` to `false` without restating `impact` or `gate`. For `impact`, the join is a 2-bit union (`vertical | horizontal = both`). Commutativity, associativity, and idempotence of all five atom joins are verified in [`spec/verify_planner.py`](../../spec/verify_planner.py).
+When upstream rules and local team rules match the same path, each property is merged independently by taking the stricter value (for `impact`, `vertical` combined with `horizontal` yields `both`). Commutativity, associativity, and idempotence of this merge rule are verified in [`spec/verify_planner.py`](../../spec/verify_planner.py).
 
-The registry schema is open: unknown properties are ignored, and an unknown preset degrades to the safest defaults (`opaque`: `allowForce: false`, no automatic repair).
+The registry schema is open: unknown fields are ignored, and an unknown preset degrades to the safest default (`opaque`: `allowForce: false`, no automatic repair).
 
-### 2. Sandboxed resolvers for domain knowledge
+### 2. Sandboxed scope and ordering functions
 
-Atoms cannot express domain-specific dependency graphs (package references, module imports, or workspace membership). A rule can attach an isolated resolver that answers two pure queries:
+Properties alone cannot express domain dependency graphs (package references, imports, or workspace links). A rule can attach two read-only functions:
 
-- `getScope(self, snapshots)` — which other paths belong to this node's batch;
+- `getScope(self, snapshots)` — which other paths belong to this stage's batch;
 - `compareTo(self, other, snapshots)` — which of two paths merges first.
 
-Resolvers run under a strict capability boundary: **no disk, no network, no subprocesses, no environment variables, no clock**. They read only the three in-memory snapshots (`base`, `target`, `current`). File I/O, Git operations, and verification commands stay in the core or explicit host-controlled hooks.
+Both run in a sandbox with no disk, network, subprocess, environment, or clock access; they read only the three in-memory snapshots (`base`, `target`, `current`). File I/O, Git operations, and verification commands stay in the core or explicit host hooks.
 
-### 3. Four planning invariants (pre-write validation)
+### 3. Four checks before writing to disk
 
-Every stage is built, ordered, and checked in memory before the working tree is modified:
+Before modifying any file, the planner checks four invariants in memory:
 
-1. Every changed path from `base` to `target` must fall into a stage; an unclassified path stops the run and prints its path before any file is written.
-2. Verifiable hard constraints (dependency graph edges, rule-tree parent-child relations, move edges) bound the partial order, and soft preferences (`impact`, tree position, `compareTo`) sort within those bounds; a soft claim contradicting a hard constraint is reported and dropped rather than creating a cycle.
-3. The core tests each resolver's `compareTo` against generated pairs and triples for antisymmetry and transitivity; a broken axiom refuses the plan, naming the resolver and the offending pair.
-4. A cycle in hard constraints refuses the plan before any write, and unordered nodes break ties deterministically by path so identical inputs yield an identical plan.
+1. Every changed path from `base` to `target` falls into a stage; an unclassified path stops the run and prints its name.
+2. Hard constraints (dependency edges, rule-tree parent-child edges, move edges) bound the order, and soft claims (`impact`, tree position, `compareTo`) sort only within those bounds; a soft claim contradicting a hard edge is reported and dropped.
+3. Each `compareTo` function is tested on generated pairs and triples for antisymmetry and transitivity; a broken axiom refuses the plan, naming the offending pair.
+4. Any cycle in hard constraints refuses the plan; unordered nodes break ties by path so identical inputs always produce the same plan.
 
-### 4. Two execution invariants
+### 4. Two execution rules
 
-1. `allowForce: false` is honoured unconditionally: even when `--force` is passed, the file keeps its conflict in the Git index and prints its `rationale`.
-2. A red verification gate does not roll back: when a stage fails its gate after adaptation and advice, the saga persists `PausedOnGate` on disk and leaves the working tree intact. The developer fixes the break, commits as needed (a moved `HEAD` between stages is legal history), and runs `--continue`. Only an individual failed inferred-repair round is reverted.
+1. `allowForce: false` holds even when `--force` is passed: the file stays conflicted in the Git index and prints its `rationale`.
+2. A failed verification gate never rolls back the working tree: the run stops in `PausedOnGate`, keeps all written files, treats developer commits made while fixing the break as legal history, and resumes on `--continue`. Only a failed inferred-repair round reverts itself.
 
-## Open questions and potential contradictions (audit agenda)
+## Open questions to resolve before implementation
 
-This ADR stays `Proposed` until five design tensions are resolved (and checked in Z3 where applicable):
+### Q1. Front-stage hoist or single-consumer coupling
 
-### Q1. Global hoist (`stage: self` at front) or single-consumer coupling
+In [`spec/verify_planner.py`](../../spec/verify_planner.py), placing a breaking single-consumer config file into stage 0 (`root`) while its sole consumer merges later is `unsat` under the invariant that every gated prefix compiles (C6). Placing it in the consumer's stage is `sat`.
 
-Formal Z3 verification ([`spec/verify_planner.py`](../../spec/verify_planner.py)) showed that hoisting a breaking dependency-version file into stage 0 (`root`) while its sole consumer merges in a later stage violates the invariant "every gated prefix compiles" (`UNSAT`). Coupling a single-consumer configuration file to its consumer's stage is `SAT`.
+How should a format-agnostic core tell a repository-wide file (stage 0) apart from a config file that belongs to one consumer, without parsing domain formats itself? Two candidates: model dependency edges uniformly across all files (not only modules), or let `getScope` bind the config to its consumer's batch.
 
-**Open question:** How does a format-agnostic core tell a truly repository-wide file (must merge at stage 0) apart from a scoped configuration file affecting one consumer node, without leaking domain parsing into the core? Candidate directions:
-- model dependency edges uniformly between all files (not just modules), so the DAG places a single-consumer file alongside its consumer;
-- let `getScope` bind the configuration file into the consumer's anchor batch, overriding a broad parent rule.
+### Q2. Grouping independent nodes by depth (`ByLevels`) or running one node per stage
 
-### Q2. Stage granularity: antichain levels (`ByLevels`) or per-node execution
+On a 14-unit dependency DAG in [`spec/verify_planner.py`](../../spec/verify_planner.py), `z3.Optimize` finds a minimum of 6 stages (5 depth levels plus `root`) instead of 15 flat stages — 2.5x fewer verification gates. Grouping a whole depth level into one stage, however, widens the blast radius of a conflict or red gate inside that level.
 
-On a 14-unit dependency DAG, `z3.Optimize` shows that grouping independent nodes by topological depth (antichain levels) reduces gated stages from 15 to 6 (2.5x fewer verification gates). Merging an entire antichain level in one stage increases the blast radius of a conflict or failed gate inside that level.
+Should the default be depth levels (`O(depth)`), single nodes (`O(V)`), or a policy that groups ungated nodes while isolating gated ones?
 
-**Open question:** Should the core default to antichain levels (`O(depth)` stages), per-node stages (`O(V)`), or make level contraction an explicit planner policy (contract independent ungated nodes, isolate gated nodes)?
+### Q3. External modules and scripts (`syncup-<domain>`) — deferred to a separate ADR
 
-### Q3. External modules, scripts, and adapter boundary (`syncup` and `syncup-<domain>`) — deferred to a dedicated ADR
+We know the required properties of external modules and scripts (no I/O in planning queries, determinism, dependency extraction, `getScope` and `compareTo`, optional adaptations and gates), but their structure, packaging, and language are not chosen yet.
 
-We know the required properties of external modules and scripts (strict capability sandbox, determinism, dependency graph extraction, `getScope` and `compareTo`, optional adaptations and gates), but their internal structure, format, and implementation language are not designed yet and need a dedicated ADR.
+A dedicated ADR will decide between Rust crate traits, WASM/WASI modules, subprocess JSON-RPC, or an embedded scripting language, along with permissions, versioning, and distribution.
 
-**Open question (for a follow-up ADR):** What structure and language should external modules and scripts use (Rust crate traits, WASM/WASI components, subprocess JSON-RPC, or an embedded scripting language), and how are their permissions, versioning, and distribution governed?
+### Q4. `MERGE_HEAD` across multiple stages
 
-### Q4. `MERGE_HEAD` lifecycle across a multi-stage saga
+Git expects a single merge commit to clear `MERGE_HEAD`. In a multi-stage run, stage 2 can conflict while stages 3..N have not merged yet.
 
-Git's native conflict resolution (`MERGE_HEAD` and unmerged index entries) assumes a single merge commit closes the merge state. In a multi-stage saga, stage 2 can conflict while stages 3..N have not started yet.
+Should each passing stage create a checkpoint commit (clearing `MERGE_HEAD` cleanly, with optional squash at the end), or should `syncup` avoid commits until the end and manage conflict state separately?
 
-**Open question:** Does each passing stage produce a checkpoint commit on the working branch (closing `MERGE_HEAD` cleanly after each stage, with optional squash at the end), or should `syncup` avoid creating commits until the end?
+### Q5. `merge: atomic` and post-merge adaptation
 
-### Q5. `merge: atomic` and deterministic adaptation contract
-
-When a file is marked `atomic` (no line-by-line merge, whole-or-stop), it is open whether deterministic post-merge adaptations (`Adapting` phase) are permitted to touch it after conflict resolution, or whether `atomic` forbids all automated edits.
+When a file is marked `atomic` (no line-by-line merge, whole-or-stop), it is open whether deterministic adaptations (`Adapting`) are allowed to edit it after conflict resolution, or whether `atomic` forbids all automated edits.
 
 ## Consequences (if accepted)
 
-- Adding a new ecosystem requires implementing a `syncup-<domain>` package and registry rather than forking or recompiling the core engine.
-- Repositories with unclassified files, cyclic dependencies, or non-transitive comparators cannot run partial merges; teams must fix the registry or resolver before any file is modified.
-- Existing tools (like `dotskit` in a future v5) can reuse their registry and strategies on top of `syncup`, reducing duplicated merge-runtime maintenance.
-- Trade-off: pre-write validation and sandboxed resolvers add upfront specification cost and runtime boundary complexity (Q3) compared to ad-hoc merge scripts.
+- Supporting a new stack requires a `syncup-<domain>` package and registry instead of modifying the core engine.
+- Repositories with unclassified files, dependency cycles, or broken comparators stop before any write; teams fix the rule or resolver rather than debugging a half-merged tree.
+- Existing tools (such as `dotskit` in a future v5) can reuse their registry and strategies on top of `syncup`.
+- Cost: pre-write verification and sandboxed extensions add upfront specification work and boundary complexity (Q3) compared to ad-hoc merge scripts.
