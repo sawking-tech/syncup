@@ -74,10 +74,10 @@ jobs:
 
           # 2. Verify CI passed on source HEAD: the latest run of each required check decides
           ci_status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.name == "One style" or .name == "Formal specs")]
+            --jq '[.check_runs[] | select(.name == "One style" or .name == "Formal specs" or .name == "Rust checks" or .name == "Branch coverage")]
               | group_by(.name) | map(max_by(.started_at) | {name, conclusion})')
           echo "CI check conclusions on ${sha:0:7}: $ci_status"
-          echo "$ci_status" | jq -e 'length == 2 and all(.conclusion == "success")' >/dev/null \
+          echo "$ci_status" | jq -e 'length == 4 and all(.conclusion == "success")' >/dev/null \
             || { echo "::error::required CI checks did not succeed on $SOURCE (${sha:0:7})"; exit 1; }
 
       - name: Fast-forward target
