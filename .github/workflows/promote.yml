@@ -1,6 +1,6 @@
 name: Promote
 
-# Fast-forwards dev -> trunk or trunk -> master without rewriting commit SHAs or signatures.
+# Fast-forwards dev to trunk or trunk to master without rewriting commit SHAs or signatures.
 # Moving master tags v<version> and publishes a GitHub release.
 
 on:

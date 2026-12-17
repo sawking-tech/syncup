@@ -100,7 +100,7 @@ class PlanGenerator:
             if old_u == new_u:
                 continue
             if _reachable(edges, new_u, old_u):
-                # Adding old_u -> new_u would create a cycle against L1; hard edge wins.
+                # Adding edge old_u to new_u would create a cycle against L1; hard edge wins.
                 self.dropped_moves.append(move)
             else:
                 edges.setdefault(old_u, set()).add(new_u)
