@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, trunk, master]
+  pull_request:
+    branches: [dev, trunk, master]
+
+permissions:
+  contents: read
+
+jobs:
+  style:
+    name: One style
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check style and version.json
+        run: python scripts/check-style.py
+
+  specs:
+    name: Formal specs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Z3 solver
+        run: pip install --quiet z3-solver
+      - name: Run Z3 engine verification, Python models, and fuzzer
+        run: |
+          python spec/verify_engine.py
+          python spec/engine_model.py
+          python spec/fuzz_engine.py
+          python spec/plan_automaton.py
+          python spec/plan_generator.py
+      - name: Run Rust checks when Cargo.toml exists
+        if: hashFiles('Cargo.toml') != ''
+        run: |
+          cargo fmt --all -- --check
+          cargo test --all-targets

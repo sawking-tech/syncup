@@ -1,0 +1,104 @@
+name: Promote
+
+# Fast-forwards dev to trunk or trunk to master without rewriting commit SHAs or signatures.
+# Moving master tags v<version> and publishes a GitHub release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Source branch (dev or trunk)
+        required: true
+        default: dev
+      target:
+        description: Target branch (trunk or master)
+        required: true
+        default: trunk
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: promote-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Check and fast-forward
+    runs-on: ubuntu-24.04
+    env:
+      SOURCE: ${{ inputs.source }}
+      TARGET: ${{ inputs.target }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify promote conditions
+        run: |
+          set -euo pipefail
+          git check-ref-format --branch "$SOURCE" >/dev/null
+          git check-ref-format --branch "$TARGET" >/dev/null
+          case "$SOURCE->$TARGET" in
+            "dev->trunk"|"trunk->master") ;;
+            *) echo "::error::promote goes dev -> trunk or trunk -> master, not $SOURCE -> $TARGET"; exit 1 ;;
+          esac
+
+          git fetch -q --tags origin "+refs/heads/$SOURCE:refs/remotes/origin/$SOURCE"
+          sha=$(git rev-parse "origin/$SOURCE")
+          echo "source $SOURCE at ${sha:0:7}"
+
+          # 1. Version checks for master releases
+          version=$(git show "origin/$SOURCE:version.json" | jq -r .version)
+          if [ "$TARGET" = "master" ]; then
+            case "$version" in *-*)
+              echo "::error::version.json on $SOURCE is $version (pre-release label not allowed on master)"
+              exit 1 ;;
+            esac
+            git show "origin/$SOURCE:version.json" | jq -e --arg v "$version" '
+              .releaseNotes[$v] as $n
+              | $n != null and ($n.headline | length > 0) and ($n.ru.headline | length > 0)
+                and ($n.ru.highlights | length) == ($n.highlights | length)' >/dev/null \
+              || { echo "::error::version.json missing EN/RU release notes for $version"; exit 1; }
+            last=$(git tag -l 'v*' --sort=-v:refname | grep -v -- - | head -1 || true)
+            if [ -n "$last" ]; then
+              higher=$(printf '%s\n%s\n' "${last#v}" "$version" | sort -V | tail -1)
+              if [ "$version" = "${last#v}" ] || [ "$higher" != "$version" ]; then
+                echo "::error::version $version is not above last release $last"
+                exit 1
+              fi
+            fi
+          fi
+
+          # 2. Verify CI passed on source HEAD: the latest run of each required check decides
+          ci_status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name == "One style" or .name == "Formal specs")]
+              | group_by(.name) | map(max_by(.started_at) | {name, conclusion})')
+          echo "CI check conclusions on ${sha:0:7}: $ci_status"
+          echo "$ci_status" | jq -e 'length == 2 and all(.conclusion == "success")' >/dev/null \
+            || { echo "::error::required CI checks did not succeed on $SOURCE (${sha:0:7})"; exit 1; }
+
+      - name: Fast-forward target
+        run: |
+          set -euo pipefail
+          git fetch -q origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
+          if ! git merge-base --is-ancestor "origin/$TARGET" "origin/$SOURCE"; then
+            echo "::error::$TARGET is not an ancestor of $SOURCE; cannot fast-forward"
+            exit 1
+          fi
+          git checkout -q -B "$TARGET" "origin/$TARGET"
+          git merge --ff-only "origin/$SOURCE"
+          git push origin "HEAD:refs/heads/$TARGET"
+
+          if [ "$TARGET" = "master" ]; then
+            version=$(jq -r .version version.json)
+            tag="v$version"
+            if ! git rev-parse "$tag" >/dev/null 2>&1; then
+              git tag "$tag" HEAD
+              git push origin "$tag"
+              headline=$(jq -r --arg v "$version" '.releaseNotes[$v].headline' version.json)
+              gh release create "$tag" --title "$tag" --notes "$headline"
+            fi
+          fi
