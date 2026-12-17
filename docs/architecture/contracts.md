@@ -43,9 +43,9 @@ State is stored under `.syncup/` inside the target repository and excluded from 
 - `.syncup/plans/<branch-slug>.<hash4>.json` — validated stage graph (nodes, paths, resolved atoms, gates) and current saga state (`node`, `state`, `inConflict`). Written once per run and deleted when the final node completes.
 - `.syncup/logs/<timestamp>.jsonl` — structured execution diagnostics (timings, external commands, gate output).
 
-## 4. Adapter / resolver contract (draft)
+## 4. Adapter / external module contract (open — dedicated ADR)
 
-The core remains format-agnostic by delegating four narrow capabilities to `syncup-<domain>` (transport mechanism is open in [ADR-001 Q3](../adr/001-format-agnostic-staged-merge-engine.md#q3-resolver-and-strategy-boundary-in-rust-syncup-vs-syncup-domain)):
+External modules, scripts, and adapter packaging (`syncup-<domain>`) are **not finalized yet** and will be designed in a separate ADR ([ADR-001 Q3](../adr/001-format-agnostic-staged-merge-engine.md#q3-external-modules-scripts-and-adapter-boundary-syncup-vs-syncup-domain---deferred-to-a-dedicated-adr)). Conceptually, the core expects four narrow capabilities from external modules:
 
 1. **Structure & resolvers (sandboxed, read-only over 3 snapshots):** extract L1 dependency graph edges, answer `getScope(path, snapshots)` and `compareTo(a, b, snapshots)`.
 2. **Pre-merge formatter (optional):** normalize `base`, `target`, and `current` copies of a file before three-way merge.

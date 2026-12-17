@@ -1,6 +1,6 @@
 # ADR-001: Format-agnostic staged merge engine — five-atom registry, rule tree, and isolated resolvers
 
-**Status:** Proposed, 2026-12-17 (open for internal contradiction audit before implementation)
+**Status:** Proposed (Concept / Early Beta), 2026-12-17 — high-level concept open for internal contradiction audit before implementation; external modules and scripts are deferred to a separate ADR.
 
 **Author:** Vladimir Savkin
 
@@ -75,14 +75,11 @@ On a 14-node dependency DAG, `z3.Optimize` proves that grouping independent node
 
 **Open question:** Should the core default to antichain levels (`O(depth)` stages), per-node stages (`O(V)`), or make level contraction an explicit planner policy (for example: contract independent ungated nodes, isolate gated nodes)?
 
-### Q3. Resolver and strategy boundary in Rust (`syncup` vs `syncup-<domain>`)
+### Q3. External modules, scripts, and adapter boundary (`syncup` vs `syncup-<domain>`) — deferred to a dedicated ADR
 
-The core is planned in Rust, while domain adapters (`syncup-dotnet`, `syncup-go`, `syncup-ts`) will live in separate repositories and may be authored in Rust or other languages.
+We know the **required properties** of external modules and scripts (strict capability sandbox, determinism, domain graph extraction, `getScope`/`compareTo`, optional adaptations and gates), but their **internal structure, format, and implementation language** are not designed yet and represent an independent architectural challenge.
 
-**Open question:** What is the primary extension boundary?
-- **Rust crate traits (library-first):** zero IPC overhead, strong typing, but requires domain adapters to compile against Rust and does not enforce the capability sandbox by itself.
-- **WASM / WASI component sandbox:** enforces no-disk/no-network/no-clock mechanically and supports polyglot adapters, at the cost of runtime complexity and serialization overhead.
-- **Subprocess JSON-RPC:** simplest polyglot integration, but OS-level sandboxing varies across Windows, Linux, and macOS.
+**Open question (for a dedicated follow-up ADR):** What structure and language should external modules and scripts use (for example Rust crate traits, WASM/WASI components, subprocess JSON-RPC, or an embedded scripting language), and how are their permissions, versioning, and distribution governed?
 
 ### Q4. `MERGE_HEAD` lifecycle across a multi-stage saga
 

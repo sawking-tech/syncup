@@ -2,6 +2,8 @@
 
 English | [Русский](README.ru.md)
 
+> **Status: Early beta / concept (`0.1.0-beta.1`).** Architecture, invariants, and Z3 specs are in active design review. External modules, scripts, and adapter protocols (`syncup-<domain>`) are not designed yet and will be covered in a dedicated ADR.
+
 Format-agnostic three-way tree merge engine.
 
 `syncup` merges changes between two upstream snapshots (`base` -> `target`) into a live Git working tree (`current`) that shares no commit history with them — stage by stage, checking invariants after each gated stage and leaving unresolved conflicts natively in the Git index.
