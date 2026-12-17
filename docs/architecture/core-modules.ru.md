@@ -2,21 +2,21 @@
 
 [English](core-modules.md) | Русский
 
-Крейт `syncup-core` реализует форматно-независимое поэтапное ядро слияния по спецификации из [engine.ru.md](engine.ru.md), [contracts.ru.md](contracts.ru.md), [ADR-001](../adr/001-format-agnostic-staged-merge-engine.ru.md) и [ADR-002](../adr/002-external-operations-and-trusted-registry.ru.md).
+Крейт `syncup-core` реализует независимое от формата поэтапное ядро слияния по спецификации из [engine.ru.md](engine.ru.md), [contracts.ru.md](contracts.ru.md), [ADR-001](../adr/001-format-agnostic-staged-merge-engine.ru.md) и [ADR-002](../adr/002-external-operations-and-trusted-registry.ru.md).
 
 ## Архитектура и паттерны
 
-Ядро спроектировано по принципам Clean Architecture и SOLID - доменная логика и планирование L1-L5 отделены от ввода-вывода и внешнего процесса `git`:
+Ядро спроектировано по принципам Clean Architecture и SOLID — доменная логика и планирование L1-L5 отделены от ввода-вывода и внешнего процесса `git`:
 
-- **Dependency Inversion и Interface Segregation (`ports`)**: координаторы (`Engine`, `Planner`, `RunSaga`) зависят только от узких трейтов (`GitWorkspace`, `PlanStore`, `StageSlicer`, `SymbolIndexProvider`), не привязываясь к конкретной ФС или CLI `git`.
-- **Builder (`planner::PlanFragmentBuilder`, `executor::EngineBuilder`)**: отделяет сборку фрагментов плана и конфигурацию `Engine` от запуска стадий.
-- **Strategy (`strategy::MergeStrategy`)**: инкапсулирует правила W3-слияния по каждому `MergeMode` в расширяемом реестре `StrategyRegistry`.
-- **Saga (`saga::RunSaga`)**: управляет журналом состояния на ветке (`RunStateDiagram`), переходами при паузе/продолжении и очисткой после завершения.
+- `ports` — Dependency Inversion и Interface Segregation: координаторы (`Engine`, `Planner`, `RunSaga`) зависят только от узких трейтов (`GitWorkspace`, `PlanStore`, `StageSlicer`, `SymbolIndexProvider`), без привязки к конкретной ФС или CLI `git`.
+- `planner::PlanFragmentBuilder` и `executor::EngineBuilder` — паттерн Builder, отделяющий сборку фрагментов плана и конфигурацию `Engine` от запуска стадий.
+- `strategy::MergeStrategy` — паттерн Strategy, инкапсулирующий правила W3-слияния по каждому `MergeMode` в расширяемом реестре `StrategyRegistry`.
+- `saga::RunSaga` — паттерн Saga, управляющий журналом состояния на ветке (`RunStateDiagram`), переходами при паузе/продолжении и очисткой после завершения.
 
 ## Базовые модули и планировщик
 
 ### `error` (`src/error.rs`)
-Описывает типизированные ошибки ядра (`CoreError`): безопасность путей (`InvalidPath`, `PathEscape`), нарушения инвариантов планирования L1-L5 (`DuplicateScope`, `NonNestedOverlap`, `UnclassifiedPaths`, `CycleDetected`, `InvalidSlicer`), реестр операций (`UntrustedOperation`), конечный автомат (`InvalidStateTransition`), журнал/Git/транзакции и отказы операций (`OperationFailed`).
+Описывает типизированные ошибки ядра (`CoreError`): безопасность путей (`InvalidPath`, `PathEscape`), нарушения инвариантов планирования L1-L5 (`DuplicateScope`, `NonNestedOverlap`, `UnclassifiedPaths`, `CycleDetected`, `InvalidSlicer`), реестр операций (`UntrustedOperation`), конечный автомат (`InvalidStateTransition`), журнал/Git/транзакции/диагностику (`Diagnostics`) и отказы операций (`OperationFailed`).
 
 ### `path_safety` (`src/path_safety.rs`)
 Защищает операции с ФС и вызовы внешних команд от traversal и подмены флагов:
@@ -26,7 +26,7 @@
 
 ### `policy` (`src/policy.rs`)
 Реализует полурешётку политик (`FilePolicy`) и встроенные классы файлов (`FileClass`):
-- `FilePolicy`: объединяет `impact` (`None < Subtree < Repo`), `stage` (`Absorbed < Anchor < SelfStage`), `merge` (`Auto < Structural < Generated < PreserveUser < ManualOnly`), `gate` (`||`), `allow_force` (`&&`), `priority: Option<i32>` (`join_priority`: неуказанный `None` уступает явному числу, из двух чисел побеждает большее - более ранний этап; в слое L4.3 `None` считается `0`) и `adapt_on_manual` (`&&`).
+- `FilePolicy`: объединяет `impact` (`None < Subtree < Repo`), `stage` (`Absorbed < Anchor < SelfStage`), `merge` (`Auto < Structural < Generated < PreserveUser < ManualOnly`), `gate` (`||`), `allow_force` (`&&`), `priority: Option<i32>` (`join_priority`: неуказанный `None` уступает явному числу, из двух чисел побеждает большее — более ранний этап; в слое L4.3 `None` считается `0`) и `adapt_on_manual` (`&&`).
 - `FileClass::from_preset_name`: распознаёт 6 классов (`composable`, `structural-aggregator`, `cascading`, `mergeable`, `atomic`, `opaque`); любой неизвестный пресет безопасно деградирует к `Opaque`.
 
 ### `snapshot` (`src/snapshot.rs`)
@@ -50,8 +50,8 @@
 ### `planner` (`src/planner.rs`)
 Реализует конвейер построения плана L1-L5 в памяти:
 - `PlanFragment` и `PlanFragmentBuilder` для деклараций от доменных плагинов.
-- `Planner::merge_fragments`: валидирует относительные пути, проверяет строгую ламинарность узлов (`DuplicateScope`, `NonNestedOverlap`), полноту покрытия диффа C1 (`UnclassifiedPaths`), объединяет объявленные политики через `join_declared` (без затирания `adapt_on_manual: true` дефолтом неуказанного узла), протягивает транзитивные жёсткие зависимости сквозь неизменённые промежуточные узлы, добавляет мягкие рёбра L4 (переносы -> `Subtree`/`Repo` -> `priority` L4.3) без создания циклов с предупреждениями и проверяет жёсткие циклы (`CycleDetected`).
-- `Planner::validate_and_build`: проверяет разбиение от `StageSlicer` (непустые стадии, точное покрытие активных узлов, изоляция `stage = self`, топологический порядок - `InvalidSlicer`), наличие всех операций в `TrustedRegistry` (`UntrustedOperation`) и ставит `gate = true` на финальную стадию.
+- `Planner::merge_fragments`: валидирует относительные пути, проверяет строгую ламинарность узлов (`DuplicateScope`, `NonNestedOverlap`) и полноту покрытия диффа C1 (`UnclassifiedPaths`). Объединяет объявленные политики через `join_declared` (без затирания `adapt_on_manual: true` дефолтом неуказанного узла) и протягивает транзитивные жёсткие зависимости сквозь неизменённые промежуточные узлы. Добавляет мягкие рёбра L4 (переносы, затем `Subtree`/`Repo`, затем `priority` L4.3) без создания циклов с предупреждениями и проверяет жёсткие циклы (`CycleDetected`).
+- `Planner::validate_and_build`: проверяет разбиение от `StageSlicer` (непустые стадии, точное покрытие активных узлов, изоляция `stage = self`, топологический порядок — `InvalidSlicer`), наличие всех операций в `TrustedRegistry` (`UntrustedOperation`) и ставит `gate = true` на финальную стадию.
 
 ## Файловые транзакции и стратегии слияния
 
@@ -67,7 +67,7 @@
 - `GeneratedStrategy`: перезаписывает файл точным содержимым `target` (или удаляет при отсутствии в `target`) без конфликтов.
 - `ManualOnlyStrategy`: не трогает файл на диске в W3 и выставляет `held = true` при `target != base && current != target` для последующей проверки W6 `adaptOnManual`.
 - `AutoThreeWayStrategy`: покрывает `Add`, `Both Added`, `Delete`, `Modify/Delete`, `Delete/Modify`, бинарные коллизии, fast-forward и трёхстороннее текстовое слияние `git merge-file --zdiff3` с учётом `force && policy.allow_force`.
-- `StructuralStrategy` и `StrategyRegistry`: делегирует текстовый/бинарный фоллбэк в `AutoThreeWayStrategy` и позволяет расширять `MergeMode` кастомными стратегиями по Open/Closed.
+- `StructuralStrategy` и `StrategyRegistry`: делегирует резервное текстовое или бинарное слияние в `AutoThreeWayStrategy` и позволяет расширять `MergeMode` пользовательскими стратегиями по Open/Closed.
 
 ## Журнал, работа с Git, сага и исполнитель W1-W8
 
@@ -90,19 +90,19 @@
 ### `executor` (`src/executor.rs`)
 Соединяет порты через `EngineBuilder` и запускает конвейер W1-W8 в `Engine`:
 - `plan`: строит план L1-L5 в памяти без записи на диск и в Git.
-- `apply`: проверяет чистое дерево и активную ветку, сохраняет `StoredPlan` и ведёт стадии через W1 (`Preflight`), W2 (`PreMerge` на временной копии `pre_merge_temp_dir`), W3 (стратегии слияния + `BesideMerge` внутри `FileTransaction`), W5 (`Regenerate`), W6 (`Adapt` с изолированным `proposal_dir` для проверки `adaptOnManual` по удержанным ручным файлам), W7 (строгая проверка всех `Gate` + `commit_stage`) и W8 (ограниченные раунды `Compensate` под общей `FileTransaction` по всему репозиторию с полным откатом при неудаче и переходом в `PausedOnGate` с `paused_head`).
+- `apply`: проверяет чистое дерево и активную ветку, сохраняет `StoredPlan` и ведёт стадии через W1 (`Preflight`), W2 (`PreMerge` на временной копии `pre_merge_temp_dir`) и W3 (стратегии слияния + `BesideMerge` внутри `FileTransaction`). Далее выполняются W5 (`Regenerate`), W6 (`Adapt` с изолированным `proposal_dir` для проверки `adaptOnManual` по удержанным ручным файлам) и W7 (строгая проверка всех `Gate` + `commit_stage`). На красном гейте W8 запускает ограниченные раунды `Compensate` под общей `FileTransaction` по всему репозиторию с полным откатом при неудаче и переходом в `PausedOnGate` с `paused_head`.
 - `continue_run`, `status`, `abort`: возобновляют выполнение после разрешения конфликтов или коммита разработчика, возвращают сводку состояния и индекса и сбрасывают незавершённый merge вместе с журналом.
 
 ### `diagnostics` (`src/diagnostics.rs`)
 Структурированное диагностическое логирование поверх `tracing` и `tracing_subscriber`:
 - `LogSettings::resolve`: вычисляет уровень, приёмник (`LogTarget`) и пресет формата (`LogFormat`) из `--verbose`, `SYNCUP_LOG` (`trace`/`debug`/`info`/`warn`/`error`/`off`, по умолчанию `info`), `SYNCUP_LOG_FILE` и `SYNCUP_LOG_FORMAT` (`jsonl`/`compact`).
-- Поддерживает перенаправление вывода через `SYNCUP_LOG_FILE` во внешний файл хоста (`LogTarget::ExternalFile` дописывает строки в существующий лог без создания `.syncup/logs/`, правки `.git/info/exclude` и ротации чужих файлов) или в `stderr`/`-` (`LogTarget::Stderr`), а автономный запуск пишет с ротацией в `.syncup/logs/syncup-YYYYMMDD-HHMMSS-mmm.jsonl` (`MAX_RETAINED_LOGS = 20`) и добавляет каталог в `<git_dir>/info/exclude`.
+- Перенаправляет вывод через `SYNCUP_LOG_FILE` во внешний файл хоста (`LogTarget::ExternalFile` дописывает строки в существующий лог без создания `.syncup/logs/`, правки `.git/info/exclude` и ротации чужих файлов) или в `stderr`/`-` (`LogTarget::Stderr`). Автономный запуск пишет с ротацией в `.syncup/logs/syncup-YYYYMMDD-HHMMSS-mmm.jsonl` (`MAX_RETAINED_LOGS = 20`) и добавляет каталог в `<git_dir>/info/exclude`.
 - Расширяемое форматирование через трейт `LogFormatter`: по умолчанию используется совместимый с DotsKit `JsonLinesFormatter` (`timestamp`, `level`, `category`, `message`, `properties`, `spans`, `exception`), доступны `CompactTextFormatter` и `FnLogFormatter`, а точки входа `install_scoped_with_formatter` / `init_global_with_formatter` позволяют потребителю подменить формат.
 - Глобальный перехват сбоев: `init_global` (и `init_global_with_formatter`) автоматически ставит `install_panic_hook` с записью payload, `file:line:column` и backtrace, а `log_core_error` даёт единое верхнеуровневое логирование `CoreError`.
-- Все модули ядра (`planner`, `snapshot`, `tx`, `strategy`, `journal`, `saga`, `git`, `executor`) и будущий код вызывают обычные макросы `tracing::{info, debug, trace, warn, error}` и `*_span!` без привязки к синку и форматеру; `install_scoped` изолирует параллельные тесты.
+- Модули ядра (`planner`, `snapshot`, `tx`, `strategy`, `journal`, `saga`, `git`, `executor`) и будущий код вызывают стандартные макросы `tracing::{info, debug, trace, warn, error}` и `*_span!` без привязки к приёмнику и форматированию; `install_scoped` изолирует параллельные тесты.
 
-## 5. Изолированные тесты и покрытие по веткам (`crates/syncup-core/tests/` и CI)
+## Изолированные тесты и покрытие по веткам (`crates/syncup-core/tests/` и CI)
 
-- [`common/mod.rs`](../../crates/syncup-core/tests/common/mod.rs): общая фикстура `TempGitRepo`, поднимающая отдельный `tempfile::TempDir` на каждый кейс с локальной неподписываемой конфигурацией Git и `GIT_CONFIG_NOSYSTEM=1` без изменения рабочего каталога процесса или общих переменных среды - тесты безопасно идут параллельно.
-- Параметрические сьюты на `rstest` без дублей, разнесённые по компонентам (`path_safety.rs`, `policy.rs`, `planner.rs`, `tx.rs`, `strategy.rs`, `journal_and_saga.rs`, `git_executor.rs`, `diagnostics.rs`).
-- Покрытие веток локально и в CI: `cargo +nightly llvm-cov --no-report --workspace --all-targets --branch` выгружает `target/llvm-cov/summary.json`, а `scripts/check-coverage.py` формирует таблицу по файлам и крейтам и проверяет порог `COVERAGE_MIN_BRANCH` (базовый порог в CI - `70%`).
+- [`common/mod.rs`](../../crates/syncup-core/tests/common/mod.rs): общая фикстура `TempGitRepo`, поднимающая отдельный `tempfile::TempDir` на каждый кейс с локальной неподписываемой конфигурацией Git и `GIT_CONFIG_NOSYSTEM=1` без изменения рабочего каталога процесса или общих переменных среды — тесты безопасно идут параллельно.
+- Параметрические наборы тестов на `rstest` без дублей (203 кейса в 8 файлах), разнесённые по компонентам (`path_safety.rs`, `policy.rs`, `planner.rs`, `tx.rs`, `strategy.rs`, `journal_and_saga.rs`, `git_executor.rs`, `diagnostics.rs`).
+- Покрытие веток локально и в CI: `cargo +nightly llvm-cov --no-report --workspace --all-targets --branch` выгружает `target/llvm-cov/summary.json`, а `scripts/check-coverage.py` формирует таблицу по файлам и крейтам и проверяет порог `COVERAGE_MIN_BRANCH` (базовый порог в CI — `70%`).
