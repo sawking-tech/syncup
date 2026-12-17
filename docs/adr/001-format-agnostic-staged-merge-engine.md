@@ -2,7 +2,7 @@
 
 English | [Русский](001-format-agnostic-staged-merge-engine.ru.md)
 
-**Status:** Proposed (concept, `0.1.0-beta.1`), 2026-12-17. The extension contract and trusted call registry are specified in [ADR-002](002-external-operations-and-trusted-registry.md).
+**Status:** Partially accepted (`0.1.0-beta.1`, 2026-12-18) — core engine mechanics, policy semilattice, L1-L5 planner, W1-W8 state machine, and Git plumbing are accepted and implemented in `crates/syncup-core`; rule registry file format, Starlark queries, and live partial-tree build verification remain proposed. The extension contract and trusted call registry are specified in [ADR-002](002-external-operations-and-trusted-registry.md).
 
 **Author:** Vladimir Savkin
 
@@ -12,7 +12,7 @@ Projects often pull updates from an external template, code generator, or shared
 
 When a wide-impact file merges poorly, build failures show up across unrelated parts of the repository far from the root cause. Existing updaters either apply one monolithic patch or hardcode folder names and file formats inside the binary. Hardcoded rules break when a repository changes layout and cannot explain why a file landed in a given stage.
 
-## Proposed decision
+## Decision
 
 `syncup` applies updates stage by stage rather than in a single patch. Wide-impact configuration files merge first, followed by shared libraries, and finally downstream services. After each gated stage, the engine runs a verification gate so failures stop close to their cause instead of after hundreds of files. Rather than hardcoding layouts, the engine takes file facts and dependency edges from a rule registry and read-only queries in Starlark. It validates the full plan in memory before touching disk and runs host commands only from a local trusted call registry ([ADR-002](002-external-operations-and-trusted-registry.md)).
 
@@ -105,4 +105,4 @@ The exact file format (TOML, KDL, or JSON), inheritance syntax under `hierarchy`
 
 ### Live Git prototype spike
 
-The executable model and Z3 proofs check planner and state-machine logic in memory. Real Git index stages, CRLF handling, and building a partially merged tree remain to be tested on a live repository.
+Isolated Git integration tests in [`crates/syncup-core/tests/git_executor.rs`](../../crates/syncup-core/tests/git_executor.rs) verify real Git index stages, BOM/CRLF preservation, and two-parent merge resume commits. Building a partially merged tree with real domain build tools remains to be verified on a live repository.

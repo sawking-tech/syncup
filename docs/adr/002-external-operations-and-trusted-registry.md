@@ -2,7 +2,7 @@
 
 English | [Русский](002-external-operations-and-trusted-registry.ru.md)
 
-**Status:** Proposed (concept, `0.1.0-beta.1`), 2026-12-17. Expands [ADR-001](001-format-agnostic-staged-merge-engine.md).
+**Status:** Partially accepted (`0.1.0-beta.1`, 2026-12-18) — in-core `TrustedOp` / `TrustedRegistry` validation, path traversal and CLI flag-injection guards, and direct `exec` execution are accepted and implemented in `crates/syncup-core`; Starlark query runtime, on-disk trusted registry format and approval flow, and external operation transport remain proposed. Expands [ADR-001](001-format-agnostic-staged-merge-engine.md).
 
 **Author:** Vladimir Savkin
 
@@ -12,7 +12,7 @@ The `syncup` core knows nothing about programming languages, build systems, or f
 
 Adding a dedicated core interface for each step bloats the core with special-case contracts. At the same time, operations that modify files or invoke external CLIs (`dotnet format`, `dotnet build`, custom scripts) open vectors for command substitution, flag injection via filenames, and arbitrary code execution through build scripts.
 
-## Proposed decision
+## Decision
 
 ### Unified extension registration
 
