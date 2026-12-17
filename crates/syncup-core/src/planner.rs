@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -277,6 +278,9 @@ impl Planner {
         fragments: &[PlanFragment],
         index_delta: &IndexDelta,
     ) -> Result<FullGraph, CoreError> {
+        let span = tracing::debug_span!("planner.merge_fragments", fragments = fragments.len());
+        let _entered = span.enter();
+        let started = Instant::now();
         let diff = snapshots.diff_paths();
         let mut merged_nodes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut merged_policy: BTreeMap<String, FilePolicy> = BTreeMap::new();
@@ -587,6 +591,14 @@ impl Planner {
             })
             .collect();
 
+        tracing::info!(
+            nodes = active_nodes.len(),
+            edges = deps.values().map(BTreeSet::len).sum::<usize>(),
+            warnings = warnings.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "planner merged fragments"
+        );
+
         Ok(FullGraph {
             node_paths,
             hard_deps,
@@ -605,6 +617,10 @@ impl Planner {
         raw_stages: Vec<Vec<String>>,
         registry: &TrustedRegistry,
     ) -> Result<Vec<StagePlan>, CoreError> {
+        let span =
+            tracing::debug_span!("planner.validate_and_build", raw_stages = raw_stages.len());
+        let _entered = span.enter();
+        let started = Instant::now();
         let mut seen_nodes: BTreeMap<String, usize> = BTreeMap::new();
         for (idx, grp) in raw_stages.iter().enumerate() {
             if grp.is_empty() {
@@ -707,6 +723,11 @@ impl Planner {
         if let Some(last) = stages.last_mut() {
             last.gate = true;
         }
+        tracing::info!(
+            stages = stages.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "planner validated stage plan"
+        );
         Ok(stages)
     }
 

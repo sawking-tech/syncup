@@ -71,6 +71,9 @@ pub enum CoreError {
     #[error("transaction error: {0}")]
     Transaction(String),
 
+    #[error("diagnostics error: {0}")]
+    Diagnostics(String),
+
     #[error("operation '{op}' failed: {message}")]
     OperationFailed { op: String, message: String },
 

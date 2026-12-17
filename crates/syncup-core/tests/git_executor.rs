@@ -1,11 +1,14 @@
 use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rstest::rstest;
 use syncup_core::{
-    ApplyOptions, CoreError, Engine, ExitCode, FilePolicy, FnSlicer, MergeMode, OpOutcome, Phase,
-    PlanFragmentBuilder, RunState, SnapshotSource, StageKind, TrustedRegistry,
+    ApplyOptions, ByLevelsSlicer, CoreError, Engine, ExitCode, FileContent, FileJournalStore,
+    FilePolicy, FnSlicer, GitRepo, GitWorkspace, MergeDecision, MergeInput, MergeMode,
+    MergeStrategy, OpOutcome, Phase, PlanFragmentBuilder, PlanStore, RunState, SnapshotSource,
+    StageKind, StoredPlan, TrustedRegistry,
 };
 
 mod common;
@@ -638,4 +641,277 @@ fn phase_hooks_apply_or_roll_back_transaction_on_fail(
         assert_eq!(out.exit_code, ExitCode::Success);
         assert_eq!(repo.read_string("item.txt"), "hooked\n");
     }
+}
+
+struct RecordingPlanStore {
+    inner: FileJournalStore,
+    transitions: Mutex<Vec<(usize, RunState)>>,
+}
+
+impl RecordingPlanStore {
+    fn new() -> Self {
+        Self {
+            inner: FileJournalStore,
+            transitions: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn transitions(&self) -> Vec<(usize, RunState)> {
+        self.transitions.lock().unwrap().clone()
+    }
+}
+
+impl PlanStore for RecordingPlanStore {
+    fn plan_path(&self, git: &dyn GitWorkspace) -> Result<Option<PathBuf>, CoreError> {
+        self.inner.plan_path(git)
+    }
+
+    fn load(&self, git: &dyn GitWorkspace) -> Result<Option<StoredPlan>, CoreError> {
+        self.inner.load(git)
+    }
+
+    fn save(&self, git: &dyn GitWorkspace, plan: &StoredPlan) -> Result<(), CoreError> {
+        self.transitions
+            .lock()
+            .unwrap()
+            .push((plan.current_stage, plan.state));
+        self.inner.save(git, plan)
+    }
+
+    fn remove(&self, git: &dyn GitWorkspace) -> Result<(), CoreError> {
+        self.inner.remove(git)
+    }
+}
+
+struct TaggedStructuralStrategy;
+
+impl MergeStrategy for TaggedStructuralStrategy {
+    fn apply(&self, input: &MergeInput<'_>) -> Result<MergeDecision, CoreError> {
+        let Some(FileContent::Text { text, .. }) = input.target else {
+            return Ok(MergeDecision::noop("structural: no target text"));
+        };
+        Ok(MergeDecision::write(
+            FileContent::from_text(format!("custom-structural: {text}")),
+            format!("structural custom merge for '{}'", input.path),
+        ))
+    }
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn end_to_end_builder_strategies_saga_and_git_merge(#[case] with_conflict: bool) {
+    let upstream = TempGitRepo::new(&[
+        (
+            "foundation/auto.txt",
+            b"line1\nline2\nline3\nline4\nline5\n",
+        ),
+        ("foundation/gen.txt", b"gen-v1\n"),
+        ("foundation/user.txt", b"user-v1\n"),
+        ("app/struct.txt", b"struct-v1\n"),
+        ("app/manual.txt", b"manual-v1\n"),
+    ]);
+    let v1_sha = upstream.head_sha();
+
+    upstream.write_file(
+        "foundation/auto.txt",
+        b"line1\nline2\nline3\nline4\nline5-upstream\n",
+    );
+    upstream.write_file("foundation/gen.txt", b"gen-v2\n");
+    upstream.write_file("foundation/user.txt", b"user-v2\n");
+    upstream.write_file("app/struct.txt", b"struct-v2\n");
+    upstream.write_file("app/manual.txt", b"manual-v2\n");
+    upstream.git(&["add", "-A"]);
+    upstream.git(&["commit", "-m", "v2"]);
+    let v2_sha = upstream.head_sha();
+
+    let repo = TempGitRepo::new(&[
+        (
+            "foundation/auto.txt",
+            b"line1\nline2\nline3\nline4\nline5\n",
+        ),
+        ("foundation/gen.txt", b"gen-v1\n"),
+        ("foundation/user.txt", b"user-v1\n"),
+        ("app/struct.txt", b"struct-v1\n"),
+        ("app/manual.txt", b"manual-v1\n"),
+    ]);
+    let local_auto = if with_conflict {
+        b"line1\nline2\nline3\nline4\nline5-local\n".as_slice()
+    } else {
+        b"line1-local\nline2\nline3\nline4\nline5\n".as_slice()
+    };
+    repo.write_file("foundation/auto.txt", local_auto);
+    repo.write_file("foundation/gen.txt", b"gen-dirty\n");
+    repo.write_file("foundation/user.txt", b"user-local\n");
+    repo.write_file("app/manual.txt", b"manual-local\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-m", "local"]);
+
+    let store = Arc::new(RecordingPlanStore::new());
+    let mut reg = TrustedRegistry::new();
+    reg.register_fn("gate.verify", |ctx| {
+        if !ctx.repo_root.join("foundation/gen.txt").exists() {
+            return Ok(OpOutcome::fail("missing foundation/gen.txt"));
+        }
+        if !ctx.repo_root.join("app/struct.txt").exists() {
+            return Ok(OpOutcome::fail("missing app/struct.txt"));
+        }
+        Ok(OpOutcome::ok())
+    });
+
+    let frag = PlanFragmentBuilder::new("e2e-pack")
+        .node(
+            "foundation",
+            [
+                "foundation/auto.txt",
+                "foundation/gen.txt",
+                "foundation/user.txt",
+            ],
+        )
+        .node("app", ["app/struct.txt", "app/manual.txt"])
+        .edge("app", "foundation")
+        .policy(
+            "foundation/auto.txt",
+            FilePolicy {
+                merge: MergeMode::Auto,
+                ..FilePolicy::default()
+            },
+        )
+        .policy(
+            "foundation/gen.txt",
+            FilePolicy {
+                merge: MergeMode::Generated,
+                ..FilePolicy::default()
+            },
+        )
+        .policy(
+            "foundation/user.txt",
+            FilePolicy {
+                merge: MergeMode::PreserveUser,
+                ..FilePolicy::default()
+            },
+        )
+        .policy(
+            "app/struct.txt",
+            FilePolicy {
+                merge: MergeMode::Structural,
+                ..FilePolicy::default()
+            },
+        )
+        .policy(
+            "app/manual.txt",
+            FilePolicy {
+                merge: MergeMode::ManualOnly,
+                ..FilePolicy::default()
+            },
+        )
+        .op("app", Phase::Gate, "gate.verify")
+        .build();
+
+    let engine = Engine::builder(repo.path())
+        .git(Arc::new(GitRepo::new(repo.path())))
+        .plan_store(store.clone())
+        .slicer(Arc::new(ByLevelsSlicer))
+        .registry(reg)
+        .strategy(MergeMode::Structural, Arc::new(TaggedStructuralStrategy))
+        .fragment(frag)
+        .build();
+
+    let apply_outcome = engine
+        .apply(&ApplyOptions::new(
+            SnapshotSource::GitRef {
+                repo: upstream.path().into(),
+                rev: v1_sha,
+            },
+            SnapshotSource::GitRef {
+                repo: upstream.path().into(),
+                rev: v2_sha,
+            },
+        ))
+        .unwrap();
+
+    let final_outcome = if with_conflict {
+        assert_eq!(apply_outcome.exit_code, ExitCode::Conflict);
+        assert_eq!(apply_outcome.state, Some(RunState::ConflictedW3));
+        assert_eq!(
+            apply_outcome.conflicts,
+            vec!["foundation/auto.txt".to_string()]
+        );
+
+        let git = GitRepo::new(repo.path());
+        assert!(git.merge_in_progress().unwrap());
+        assert!(git
+            .unmerged_conflicts()
+            .unwrap()
+            .contains("foundation/auto.txt"));
+
+        repo.write_file(
+            "foundation/auto.txt",
+            b"line1\nline2\nline3\nline4\nline5-resolved\n",
+        );
+        repo.git(&["add", "foundation/auto.txt"]);
+        engine.continue_run(false, 0).unwrap()
+    } else {
+        apply_outcome
+    };
+
+    assert_eq!(final_outcome.exit_code, ExitCode::Success);
+    assert_eq!(final_outcome.stages_completed, 2);
+    assert_eq!(final_outcome.total_stages, 2);
+    assert!(!engine.status().unwrap().active);
+
+    let expected_auto = if with_conflict {
+        "line1\nline2\nline3\nline4\nline5-resolved\n"
+    } else {
+        "line1-local\nline2\nline3\nline4\nline5-upstream\n"
+    };
+    assert_eq!(repo.read_string("foundation/auto.txt"), expected_auto);
+    assert_eq!(repo.read_string("foundation/gen.txt"), "gen-v2\n");
+    assert_eq!(repo.read_string("foundation/user.txt"), "user-local\n");
+    assert_eq!(
+        repo.read_string("app/struct.txt"),
+        "custom-structural: struct-v2\n"
+    );
+    assert_eq!(repo.read_string("app/manual.txt"), "manual-local\n");
+
+    let git_log = repo.git(&["log", "--first-parent", "--oneline"]);
+    let log_lines: Vec<&str> = git_log.lines().collect();
+    assert_eq!(log_lines.len(), 4);
+    assert!(log_lines[0].contains("syncup stage 1: app"));
+    assert!(log_lines[1].contains("syncup stage 0: foundation"));
+
+    if with_conflict {
+        let stage0_sha = log_lines[1].split_whitespace().next().unwrap();
+        let parents = repo.git(&["rev-list", "--parents", "-n", "1", stage0_sha]);
+        assert_eq!(parents.split_whitespace().count(), 3);
+    }
+
+    let expected_transitions = if with_conflict {
+        vec![
+            (0, RunState::Merging),
+            (0, RunState::ConflictedW3),
+            (0, RunState::Adapting),
+            (0, RunState::Checking),
+            (0, RunState::Committed),
+            (1, RunState::Merging),
+            (1, RunState::Adapting),
+            (1, RunState::Checking),
+            (1, RunState::Committed),
+        ]
+    } else {
+        vec![
+            (0, RunState::Merging),
+            (0, RunState::Adapting),
+            (0, RunState::Checking),
+            (0, RunState::Committed),
+            (1, RunState::Merging),
+            (1, RunState::Adapting),
+            (1, RunState::Checking),
+            (1, RunState::Committed),
+        ]
+    };
+    assert_eq!(store.transitions(), expected_transitions);
+
+    let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|line| line == ".syncup/"));
 }

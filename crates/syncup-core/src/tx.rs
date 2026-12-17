@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crate::error::CoreError;
 use crate::path_safety::ensure_inside_root;
@@ -54,6 +55,12 @@ impl FileTransaction {
     where
         F: FnOnce() -> Result<T, CoreError>,
     {
+        let started = Instant::now();
+        let writes = self.pending.values().filter(|v| v.is_some()).count();
+        let deletes = self.pending.values().filter(|v| v.is_none()).count();
+        let guards = self.guarded.len();
+        tracing::debug!(writes, deletes, guards, "starting file transaction");
+
         let mut resolved_pending: Vec<(PathBuf, Option<Vec<u8>>)> =
             Vec::with_capacity(self.pending.len());
         for (rel, content) in &self.pending {
@@ -122,9 +129,21 @@ impl FileTransaction {
                     }
                 }
                 remove_emptied_folders(&self.root, &resolved_pending);
+                tracing::info!(
+                    writes,
+                    deletes,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "file transaction committed"
+                );
                 Ok(val)
             }
             Err(cause) => {
+                tracing::warn!(
+                    writes,
+                    deletes,
+                    error = %cause,
+                    "file transaction failed; rolling back"
+                );
                 let not_back = rollback(&swapped);
                 for staged in &staged_paths {
                     if staged.exists() {

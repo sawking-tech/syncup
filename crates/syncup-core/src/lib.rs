@@ -6,7 +6,9 @@
 //! - Saga (`saga::RunSaga`): branch-scoped `StoredPlan` lifecycle & resume transitions
 //! - Planner (`planner`): L1-L5 DAG assembly, laminar scope check, slicing & validation
 //! - Executor (`executor`): W1-W8 stage pipeline over `GitWorkspace` and `FileTransaction`
+//! - Diagnostics (`diagnostics`): structured JSONL `tracing` sink with `.git/info/exclude` & rotation
 
+pub mod diagnostics;
 pub mod error;
 pub mod executor;
 pub mod git;
@@ -21,6 +23,13 @@ pub mod snapshot;
 pub mod strategy;
 pub mod tx;
 
+pub use diagnostics::{
+    format_utc_filename_stamp, format_utc_rfc3339, init_global, init_global_with_formatter,
+    install_panic_hook, install_scoped, install_scoped_with_formatter, log_core_error,
+    record_panic, CompactTextFormatter, FnLogFormatter, JsonLinesFormatter, LogFormat,
+    LogFormatter, LogGuard, LogLevel, LogRecord, LogSettings, LogTarget, SpanRecord, LOGS_FOLDER,
+    LOG_ENV_VAR, LOG_FILE_ENV_VAR, LOG_FILE_PREFIX, LOG_FORMAT_ENV_VAR, MAX_RETAINED_LOGS,
+};
 pub use error::{CoreError, ScopeConflict};
 pub use executor::{ApplyOptions, Engine, EngineBuilder, ExitCode, RunOutcome, StatusSummary};
 pub use git::{GitRepo, TextMergeOutcome};

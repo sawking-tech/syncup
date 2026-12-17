@@ -100,24 +100,58 @@ pub trait MergeStrategy: Send + Sync {
     fn apply(&self, input: &MergeInput<'_>) -> Result<MergeDecision, CoreError>;
 }
 
+fn traced_decision(
+    input: &MergeInput<'_>,
+    res: Result<MergeDecision, CoreError>,
+) -> Result<MergeDecision, CoreError> {
+    if let Ok(ref decision) = res {
+        let kind = if decision.conflict {
+            "conflict"
+        } else if decision.held {
+            "held"
+        } else if decision.write.is_some() {
+            "write"
+        } else if decision.delete {
+            "delete"
+        } else {
+            "noop"
+        };
+        tracing::trace!(
+            path = input.path,
+            mode = ?input.policy.merge,
+            decision = kind,
+            detail = %decision.message,
+            "merge strategy decision"
+        );
+    }
+    res
+}
+
 /// Preserves existing local files (and intentional local deletions since base).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreserveUserStrategy;
 
 impl MergeStrategy for PreserveUserStrategy {
     fn apply(&self, input: &MergeInput<'_>) -> Result<MergeDecision, CoreError> {
-        if input.current.is_none() && input.base.is_none() {
+        let decision = if input.current.is_none() && input.base.is_none() {
             if let Some(target) = input.target {
-                return Ok(MergeDecision::write(
+                MergeDecision::write(
                     target.clone(),
                     format!("preserve-user: seeded new file '{}'", input.path),
-                ));
+                )
+            } else {
+                MergeDecision::noop(format!(
+                    "preserve-user: kept existing state for '{}'",
+                    input.path
+                ))
             }
-        }
-        Ok(MergeDecision::noop(format!(
-            "preserve-user: kept existing state for '{}'",
-            input.path
-        )))
+        } else {
+            MergeDecision::noop(format!(
+                "preserve-user: kept existing state for '{}'",
+                input.path
+            ))
+        };
+        traced_decision(input, Ok(decision))
     }
 }
 
@@ -127,26 +161,27 @@ pub struct GeneratedStrategy;
 
 impl MergeStrategy for GeneratedStrategy {
     fn apply(&self, input: &MergeInput<'_>) -> Result<MergeDecision, CoreError> {
-        match (input.target, input.current) {
+        let decision = match (input.target, input.current) {
             (Some(target), Some(current)) if current.same_content_as(target) => {
-                Ok(MergeDecision::noop(format!(
+                MergeDecision::noop(format!(
                     "generated: '{}' already matches target",
                     input.path
-                )))
+                ))
             }
-            (Some(target), _) => Ok(MergeDecision::write(
+            (Some(target), _) => MergeDecision::write(
                 target.clone(),
                 format!("generated: wrote target version of '{}'", input.path),
-            )),
-            (None, Some(_)) => Ok(MergeDecision::delete(format!(
+            ),
+            (None, Some(_)) => MergeDecision::delete(format!(
                 "generated: deleted '{}' removed in target",
                 input.path
-            ))),
-            (None, None) => Ok(MergeDecision::noop(format!(
+            )),
+            (None, None) => MergeDecision::noop(format!(
                 "generated: '{}' absent in both target and workspace",
                 input.path
-            ))),
-        }
+            )),
+        };
+        traced_decision(input, Ok(decision))
     }
 }
 
@@ -166,16 +201,18 @@ impl MergeStrategy for ManualOnlyStrategy {
             (None, None) => true,
             _ => false,
         };
-        if target_differs_from_base && !already_matches_target {
-            return Ok(MergeDecision::held(format!(
+        let decision = if target_differs_from_base && !already_matches_target {
+            MergeDecision::held(format!(
                 "manual-only: held '{}' for user control (adaptOnManual={})",
                 input.path, input.policy.adapt_on_manual
-            )));
-        }
-        Ok(MergeDecision::noop(format!(
-            "manual-only: '{}' requires no manual hold",
-            input.path
-        )))
+            ))
+        } else {
+            MergeDecision::noop(format!(
+                "manual-only: '{}' requires no manual hold",
+                input.path
+            ))
+        };
+        traced_decision(input, Ok(decision))
     }
 }
 
@@ -185,6 +222,13 @@ pub struct AutoThreeWayStrategy;
 
 impl MergeStrategy for AutoThreeWayStrategy {
     fn apply(&self, input: &MergeInput<'_>) -> Result<MergeDecision, CoreError> {
+        let res = self.apply_inner(input);
+        traced_decision(input, res)
+    }
+}
+
+impl AutoThreeWayStrategy {
+    fn apply_inner(&self, input: &MergeInput<'_>) -> Result<MergeDecision, CoreError> {
         let effective_force = input.force && input.policy.allow_force;
 
         match (input.base, input.target, input.current) {

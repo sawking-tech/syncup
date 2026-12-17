@@ -244,16 +244,24 @@ impl PlanStore for FileJournalStore {
         };
         let path = Self::plan_path_for_branch(git.root(), &branch);
         if !path.exists() {
+            tracing::debug!(path = %path.display(), found = false, "checked branch journal");
             return Ok(None);
         }
         let text = fs::read_to_string(&path)?;
         let plan: StoredPlan = serde_json::from_str(&text).map_err(|e| {
+            tracing::warn!(path = %path.display(), error = %e, "corrupt journal encountered");
             CoreError::Journal(format!(
                 "corrupt journal '{}': {e}; remove it or run abort",
                 path.display()
             ))
         })?;
         if plan.schema_version != JOURNAL_SCHEMA_VERSION {
+            tracing::warn!(
+                path = %path.display(),
+                schema_version = plan.schema_version,
+                expected = JOURNAL_SCHEMA_VERSION,
+                "unsupported journal schema version"
+            );
             return Err(CoreError::Journal(format!(
                 "unsupported journal schema version {} in '{}' (expected {JOURNAL_SCHEMA_VERSION})",
                 plan.schema_version,
@@ -263,6 +271,13 @@ impl PlanStore for FileJournalStore {
         if plan.branch != branch {
             return Ok(None);
         }
+        tracing::debug!(
+            path = %path.display(),
+            found = true,
+            state = %plan.state,
+            stage = plan.current_stage,
+            "loaded branch journal"
+        );
         Ok(Some(plan))
     }
 
@@ -281,13 +296,20 @@ impl PlanStore for FileJournalStore {
             let _ = fs::remove_file(&path);
         }
         fs::rename(&tmp_path, &path)?;
+        tracing::debug!(
+            path = %path.display(),
+            state = %plan.state,
+            stage = plan.current_stage,
+            "saved branch journal"
+        );
         Ok(())
     }
 
     fn remove(&self, git: &dyn GitWorkspace) -> Result<(), CoreError> {
         if let Some(path) = self.plan_path(git)? {
             if path.exists() {
-                fs::remove_file(path)?;
+                fs::remove_file(&path)?;
+                tracing::debug!(path = %path.display(), "removed branch journal");
             }
         }
         Ok(())
