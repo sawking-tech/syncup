@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [dev, trunk, master]
+    branches: [master]
   pull_request:
     branches: [dev, trunk, master]
   workflow_dispatch:
@@ -33,7 +33,7 @@ jobs:
       specs: ${{ steps.filter.outputs.specs }}
       rust: ${{ steps.filter.outputs.rust }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
@@ -85,8 +85,8 @@ jobs:
     name: One style
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Check style and version.json
@@ -100,9 +100,9 @@ jobs:
       - name: Skip specs on docs-only pull request
         if: needs.scope.outputs.specs != 'true'
         run: 'echo "Docs-only change - formal spec execution skipped."'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.scope.outputs.specs == 'true'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: needs.scope.outputs.specs == 'true'
         with:
           python-version: "3.12"
@@ -126,7 +126,7 @@ jobs:
       - name: Skip Rust fast checks when no Rust code changed
         if: needs.scope.outputs.rust != 'true'
         run: 'echo "No Rust/workflow changes - rust-fast skipped."'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.scope.outputs.rust == 'true'
       - uses: dtolnay/rust-toolchain@stable
         if: needs.scope.outputs.rust == 'true'
@@ -156,7 +156,7 @@ jobs:
       - name: Skip cross-OS Rust checks when no Rust code changed
         if: needs.scope.outputs.rust != 'true'
         run: 'echo "No Rust/workflow changes - rust-os skipped."'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: needs.scope.outputs.rust == 'true'
       - uses: dtolnay/rust-toolchain@stable
         if: needs.scope.outputs.rust == 'true'
@@ -187,7 +187,7 @@ jobs:
       - name: Skip branch coverage when no Rust code changed
         if: inputs.coverage != true && needs.scope.outputs.rust != 'true'
         run: 'echo "No Rust/workflow changes - coverage skipped."'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
       - uses: dtolnay/rust-toolchain@nightly
         if: inputs.coverage == true || needs.scope.outputs.rust == 'true'
@@ -211,7 +211,7 @@ jobs:
         env:
           COVERAGE_MIN_BRANCH: ${{ vars.COVERAGE_MIN_BRANCH || '70' }}
         run: python scripts/check-coverage.py --input target/llvm-cov/summary.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && (inputs.coverage == true || needs.scope.outputs.rust == 'true')
         with:
           name: coverage
