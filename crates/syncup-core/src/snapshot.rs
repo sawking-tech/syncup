@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -152,6 +153,7 @@ pub enum SnapshotSource {
 
 /// Recursively loads all regular files under `root`, skipping `.git` and `.syncup`.
 pub fn load_from_directory(root: &Path) -> Result<BTreeMap<String, FileContent>, CoreError> {
+    let started = Instant::now();
     let mut out = BTreeMap::new();
     if !root.exists() {
         return Err(CoreError::Io(std::io::Error::new(
@@ -160,6 +162,12 @@ pub fn load_from_directory(root: &Path) -> Result<BTreeMap<String, FileContent>,
         )));
     }
     walk_dir(root, root, &mut out)?;
+    tracing::debug!(
+        root = %root.display(),
+        files = out.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "loaded directory snapshot"
+    );
     Ok(out)
 }
 

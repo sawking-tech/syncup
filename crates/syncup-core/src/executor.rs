@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::error::CoreError;
 use crate::git::GitRepo;
@@ -186,6 +187,9 @@ impl Engine {
         base: &SnapshotSource,
         target: &SnapshotSource,
     ) -> Result<(FullGraph, Vec<StagePlan>, IndexDelta), CoreError> {
+        let span = tracing::info_span!("engine.plan");
+        let _entered = span.enter();
+        let started = Instant::now();
         let base_snap = load_source_snapshot(base, self.git.as_ref())?;
         let target_snap = load_source_snapshot(target, self.git.as_ref())?;
         let current_snap = load_from_directory(self.git.root())?;
@@ -202,11 +206,20 @@ impl Engine {
             &self.registry,
             self.slicer.as_ref(),
         )?;
+        tracing::info!(
+            stages = stages.len(),
+            warnings = graph.warnings.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "engine planned staged merge"
+        );
         Ok((graph, stages, index_delta))
     }
 
     /// Starts a new staged merge run from `base` toward `target`.
     pub fn apply(&self, opts: &ApplyOptions) -> Result<RunOutcome, CoreError> {
+        let span = tracing::info_span!("engine.apply");
+        let _entered = span.enter();
+        let started = Instant::now();
         if !self.git.is_repo()? {
             return Err(CoreError::Git(format!(
                 "'{}' is not a Git repository",
@@ -275,13 +288,22 @@ impl Engine {
             paused_head: None,
             last_diagnostic: None,
         };
-        let started = self.saga.start(self.git.as_ref(), plan)?;
-        self.drive(
-            started,
+        let started_plan = self.saga.start(self.git.as_ref(), plan)?;
+        let outcome = self.drive(
+            started_plan,
             opts.force,
             opts.max_compensate_rounds,
             graph.warnings,
-        )
+        )?;
+        tracing::info!(
+            exit_code = ?outcome.exit_code,
+            stages_completed = outcome.stages_completed,
+            total_stages = outcome.total_stages,
+            conflicts = outcome.conflicts.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "engine apply completed"
+        );
+        Ok(outcome)
     }
 
     /// Resumes an active paused/conflicted run after user resolution (`--continue`).
@@ -290,6 +312,9 @@ impl Engine {
         force: bool,
         max_compensate_rounds: usize,
     ) -> Result<RunOutcome, CoreError> {
+        let span = tracing::info_span!("engine.continue");
+        let _entered = span.enter();
+        let started = Instant::now();
         if !self.git.is_repo()? {
             return Err(CoreError::Git(format!(
                 "'{}' is not a Git repository",
@@ -370,7 +395,16 @@ impl Engine {
             | RunState::Committed => plan,
         };
 
-        self.drive(next_plan, force, max_compensate_rounds, Vec::new())
+        let outcome = self.drive(next_plan, force, max_compensate_rounds, Vec::new())?;
+        tracing::info!(
+            exit_code = ?outcome.exit_code,
+            stages_completed = outcome.stages_completed,
+            total_stages = outcome.total_stages,
+            conflicts = outcome.conflicts.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "engine continue completed"
+        );
+        Ok(outcome)
     }
 
     /// Inspects current branch journal and Git unmerged index state without changing anything.
@@ -395,8 +429,8 @@ impl Engine {
         } else {
             None
         };
-        match loaded {
-            Some(plan) => Ok(StatusSummary {
+        let summary = match loaded {
+            Some(plan) => StatusSummary {
                 active: true,
                 branch: Some(plan.branch),
                 state: Some(plan.state),
@@ -408,8 +442,8 @@ impl Engine {
                 paused_head: plan.paused_head,
                 last_diagnostic: plan.last_diagnostic,
                 plan_path,
-            }),
-            None => Ok(StatusSummary {
+            },
+            None => StatusSummary {
                 active: false,
                 branch,
                 state: None,
@@ -421,20 +455,30 @@ impl Engine {
                 paused_head: None,
                 last_diagnostic: None,
                 plan_path,
-            }),
-        }
+            },
+        };
+        tracing::debug!(
+            active = summary.active,
+            branch = ?summary.branch,
+            state = ?summary.state,
+            conflicts = summary.conflicts.len(),
+            "inspected branch sync status"
+        );
+        Ok(summary)
     }
 
     /// Aborts any active staged run and active Git merge state on the current branch.
     pub fn abort(&self) -> Result<bool, CoreError> {
         let had_plan = self.saga.load(self.git.as_ref())?.is_some();
         let had_merge = self.git.is_repo()? && self.git.merge_in_progress()?;
+        tracing::warn!(had_plan, had_merge, "aborting staged run");
         if had_merge {
             self.git.abort_merge()?;
         }
         if had_plan {
             self.saga.clear(self.git.as_ref())?;
         }
+        tracing::info!(had_plan, had_merge, "aborted staged run");
         Ok(had_plan || had_merge)
     }
 
@@ -451,6 +495,12 @@ impl Engine {
 
         loop {
             let stage = plan.stages[plan.current_stage].clone();
+            let stage_span = tracing::info_span!(
+                "stage",
+                stage_id = stage.stage_id,
+                state = %plan.state
+            );
+            let _stage_entered = stage_span.enter();
             match plan.state {
                 RunState::Merging => match self.run_w1_w3(&mut plan, &stage, force)? {
                     W3Step::Proceed { held } => {
@@ -478,6 +528,11 @@ impl Engine {
                             false,
                             Some(diagnostic.clone()),
                         )?;
+                        tracing::info!(
+                            stage_id = stage.stage_id,
+                            conflicts = conflicts.len(),
+                            "paused on W3 conflicts"
+                        );
                         return Ok(RunOutcome {
                             exit_code: ExitCode::Conflict,
                             state: Some(plan.state),
@@ -514,6 +569,11 @@ impl Engine {
                             false,
                             Some(diagnostic.clone()),
                         )?;
+                        tracing::info!(
+                            stage_id = stage.stage_id,
+                            conflicts = conflicts.len(),
+                            "paused on W6 adapt conflicts"
+                        );
                         return Ok(RunOutcome {
                             exit_code: ExitCode::Conflict,
                             state: Some(plan.state),
@@ -578,6 +638,11 @@ impl Engine {
                             false,
                             Some(diagnostic.clone()),
                         )?;
+                        tracing::info!(
+                            stage_id = stage.stage_id,
+                            diagnostic = %diagnostic,
+                            "paused on red gate"
+                        );
                         return Ok(RunOutcome {
                             exit_code: ExitCode::PausedOnGate,
                             state: Some(plan.state),
@@ -1144,6 +1209,12 @@ impl Engine {
                     phase: Phase::Gate.to_string(),
                 })?;
             let out = op.run(&ctx)?;
+            tracing::debug!(
+                phase = %Phase::Gate,
+                op_id = op_name,
+                status = ?out.status,
+                "executed trusted operation"
+            );
             match out.status {
                 OpStatus::Ok | OpStatus::Applied => {}
                 OpStatus::Stop | OpStatus::Fail => {
@@ -1255,6 +1326,12 @@ fn run_strict_phase(
                 phase: phase.to_string(),
             })?;
         let out = op.run(ctx)?;
+        tracing::debug!(
+            phase = %phase,
+            op_id = op_name,
+            status = ?out.status,
+            "executed trusted operation"
+        );
         match out.status {
             OpStatus::Ok | OpStatus::Applied => {}
             OpStatus::Stop | OpStatus::Fail => {

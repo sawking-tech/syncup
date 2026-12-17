@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Instant;
 
 use crate::error::CoreError;
 use crate::path_safety::{normalize_rel_path, validate_cli_path};
@@ -57,17 +58,28 @@ impl GitRepo {
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| CoreError::Git(format!("failed to start git {:?}: {e}", args)))?;
+        let started = Instant::now();
+        let mut child = cmd.spawn().map_err(|e| {
+            tracing::error!(program = "git", args = %args.join(" "), error = %e, "failed to start git");
+            CoreError::Git(format!("failed to start git {:?}: {e}", args))
+        })?;
         if let Some(input) = stdin_bytes {
             if let Some(mut pipe) = child.stdin.take() {
                 pipe.write_all(input)?;
             }
         }
-        child
-            .wait_with_output()
-            .map_err(|e| CoreError::Git(format!("git {:?} failed: {e}", args)))
+        let out = child.wait_with_output().map_err(|e| {
+            tracing::error!(program = "git", args = %args.join(" "), error = %e, "git process wait failed");
+            CoreError::Git(format!("git {:?} failed: {e}", args))
+        })?;
+        tracing::debug!(
+            program = "git",
+            args = %args.join(" "),
+            exit_code = ?out.status.code(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "git process completed"
+        );
+        Ok(out)
     }
 
     fn run_checked(
@@ -85,6 +97,13 @@ impl GitRepo {
             } else {
                 stderr.trim()
             };
+            tracing::warn!(
+                program = "git",
+                args = %args.join(" "),
+                exit_code = ?out.status.code(),
+                stderr = %msg,
+                "git command failed"
+            );
             return Err(CoreError::Git(format!(
                 "git {:?} exited with {:?}: {msg}",
                 args,
@@ -337,6 +356,11 @@ impl GitRepo {
 
         if !prefer_target || code == 0 {
             let merged_lf = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+            tracing::debug!(
+                has_conflicts = code > 0,
+                conflicts = code,
+                "3-way text merge completed"
+            );
             return Ok(TextMergeOutcome {
                 content: FileContent::Text {
                     text: merged_lf,
@@ -362,6 +386,11 @@ impl GitRepo {
             )));
         }
         let merged_lf = String::from_utf8_lossy(&forced.stdout).replace("\r\n", "\n");
+        tracing::debug!(
+            has_conflicts = false,
+            taken_theirs = code,
+            "3-way text merge completed"
+        );
         Ok(TextMergeOutcome {
             content: FileContent::Text {
                 text: merged_lf,
@@ -403,6 +432,7 @@ impl GitRepo {
             None,
             Some(info.as_bytes()),
         )?;
+        tracing::debug!(path, "staged conflict entries 1/2/3 in git index");
         Ok(())
     }
 
@@ -459,6 +489,11 @@ impl GitRepo {
         fs::write(git_dir.join("MERGE_HEAD"), format!("{target_commit}\n"))?;
         fs::write(git_dir.join("MERGE_MODE"), b"")?;
         fs::write(git_dir.join("MERGE_MSG"), format!("{message}\n"))?;
+        tracing::info!(
+            theirs_commit = %target_commit,
+            entries = target_entries.len(),
+            "entered synthetic git merge state"
+        );
         Ok(())
     }
 
@@ -520,12 +555,18 @@ impl GitRepo {
                 let _ = fs::remove_file(p);
             }
         }
+        tracing::info!(
+            commit_message = message,
+            commit = %commit,
+            "created stage merge commit"
+        );
         Ok(Some(commit))
     }
 
     pub fn abort_merge(&self) -> Result<(), CoreError> {
         if self.merge_in_progress()? {
             self.run_checked(&["merge", "--abort"], None, None)?;
+            tracing::warn!("aborted git merge state");
         }
         Ok(())
     }

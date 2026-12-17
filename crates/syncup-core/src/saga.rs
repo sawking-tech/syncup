@@ -33,6 +33,11 @@ impl RunSaga {
             });
         }
         self.store.save(git, &plan)?;
+        tracing::info!(
+            branch = %plan.branch,
+            stages = plan.stages.len(),
+            "started run saga"
+        );
         Ok(plan)
     }
 
@@ -45,9 +50,18 @@ impl RunSaga {
         from_outside: bool,
         diagnostic: Option<String>,
     ) -> Result<StoredPlan, CoreError> {
+        let prev = plan.state;
         let mut next = plan.transition(to, from_outside)?;
         next.last_diagnostic = diagnostic;
         self.store.save(git, &next)?;
+        tracing::info!(
+            branch = %next.branch,
+            from = %prev,
+            to = %next.state,
+            stage = next.current_stage,
+            from_outside,
+            "saga state transition"
+        );
         Ok(next)
     }
 
@@ -62,16 +76,31 @@ impl RunSaga {
         plan.paused_head = None;
         plan.last_diagnostic = None;
         if plan.current_stage + 1 >= plan.stages.len() {
+            let branch = plan.branch.clone();
             self.store.remove(git)?;
+            tracing::info!(
+                branch = %branch,
+                stage = plan.current_stage,
+                finished = true,
+                "advanced saga after stage commit"
+            );
             return Ok(None);
         }
         plan.current_stage += 1;
         let next = plan.transition(RunState::Merging, false)?;
         self.store.save(git, &next)?;
+        tracing::info!(
+            branch = %next.branch,
+            stage = next.current_stage,
+            finished = false,
+            "advanced saga after stage commit"
+        );
         Ok(Some(next))
     }
 
     pub fn clear(&self, git: &dyn GitWorkspace) -> Result<(), CoreError> {
-        self.store.remove(git)
+        self.store.remove(git)?;
+        tracing::info!("cleared branch saga journal");
+        Ok(())
     }
 }
