@@ -1,0 +1,18 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Python (Z3 specs)
+__pycache__/
+*.py[cod]
+.venv/
+
+# syncup runtime state
+.syncup/plans/
+.syncup/logs/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

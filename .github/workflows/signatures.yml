@@ -1,0 +1,31 @@
+name: Signatures
+
+on:
+  push:
+    branches: [dev, trunk, master]
+  workflow_dispatch:
+    inputs:
+      before:
+        description: Commit the branch was at before the push
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  signatures:
+    name: Signatures kept
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Every commit keeps its signature
+        env:
+          BEFORE: ${{ inputs.before || github.event.before }}
+        run: |
+          base="$BEFORE"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base" 2>/dev/null; then
+            base="$(git rev-list --max-parents=0 HEAD)"
+          fi
+          bash scripts/check-signatures.sh "${GITHUB_REF_NAME}" "$base"
