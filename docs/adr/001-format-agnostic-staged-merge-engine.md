@@ -95,7 +95,7 @@ When a file is marked `atomic` (no line-by-line merge, whole-or-stop), it is ope
 
 ## Consequences (if accepted)
 
-- The core engine contains no language, build-tool, or folder-name logic; new ecosystems enter via `syncup-<domain>` packages.
-- Every stage in a generated plan is traceable to the exact registry entries and dependency edges that produced it.
-- Unclassified files, cyclic constraints, and broken comparators fail fast in memory before the working tree is touched.
-- Existing tools (like `dotskit` in a future v5) can migrate onto `syncup` by supplying their existing registry and domain strategies without rewriting the merge runtime.
+- Adding a new ecosystem requires implementing a `syncup-<domain>` package and registry rather than forking or recompiling the core engine.
+- Repositories with unclassified files, cyclic dependencies, or non-transitive comparators cannot run partial merges; teams must fix the registry or resolver before any file is modified.
+- Existing tools (like `dotskit` in a future v5) can reuse their registry and strategies on top of `syncup`, reducing duplicated merge-runtime maintenance.
+- Trade-off: pre-write validation and sandboxed resolvers add upfront specification cost and runtime boundary complexity (Q3) compared to ad-hoc merge scripts.
