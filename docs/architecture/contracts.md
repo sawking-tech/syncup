@@ -25,7 +25,7 @@ flowchart LR
 | `current` (`--repo`) | Yes (defaults to `.`) | Path to a local Git repository on its checked-out branch (`HEAD`) | Live working tree where stages merge in order |
 | `base` (`--base`) | Yes | Directory path or Git ref (`branch`, `tag`, `commit`) | Baseline upstream snapshot that `current` previously synced from |
 | `target` (`--target`) | Yes | Directory path or Git ref (`branch`, `tag`, `commit`) | Target upstream snapshot |
-| `registry` (`--registry`) | Optional (strict mode requires full coverage) | Upstream rule registry plus local overrides in `current` | File properties (`impact`, `stage`, `merge`, `gate`, `allowForce`, `adaptOnManual`) |
+| `registry` (`--registry`) | Optional (strict mode requires full coverage) | Upstream rule registry plus local overrides in `current` | File properties (`impact`, `stage`, `merge`, `gate`, `allowForce`, `priority`, `adaptOnManual`) |
 | `adapter` (`--adapter`) | Optional | Domain package `syncup-<domain>` ([ADR-002](../adr/002-external-operations-and-trusted-registry.md)) | Read-only queries in Starlark plus host-privileged operations bound in the local trusted call registry |
 
 Accepting both directory paths and Git refs for `base` and `target` covers two workflows. Directory paths serve templates and code generators (like `dotskit`) that share no Git history with `current`. Git refs handle fork sync, upstream skeleton branches, and monorepo subtrees inside Git.
@@ -42,7 +42,7 @@ syncup status   [--repo <path>] [--json]
 syncup abort    [--repo <path>]
 ```
 
-- `plan` derives and checks the stage plan in memory (diff coverage, strict scope nesting, hard-edge acyclicity, `compareTo` axioms, and coverage in the local trusted call registry) without writing to disk.
+- `plan` derives and checks the stage plan in memory (diff coverage, strict scope nesting, hard-edge acyclicity, and coverage in the local trusted call registry) without writing to disk.
 - `apply` writes the journal and runs stages in order, committing each green stage, until completion, conflict (`Conflicted(W3)` or `Conflicted(W6)`), or a failing gate (`PausedOnGate`).
 - `continue` resumes from the phase of the saved state after confirming no Git merge is open, the journal is intact, the recorded `base` and `target` still exist, and (when leaving `PausedOnGate`) all stage gates pass.
 - `status` prints the active plan, current stage, execution state, and remaining conflicts.
@@ -59,7 +59,7 @@ Run state lives under `.syncup/` inside the target repository and stays excluded
 
 External extensions and `syncup-<domain>` domain packages divide into two trust classes under [ADR-002](../adr/002-external-operations-and-trusted-registry.md).
 
-1. Read-only queries in Starlark inspect only the three in-memory snapshots: `plan_for_files` (`PlanFragment`), `buildIndex` (`SymbolIndex`), optional `compareTo` (`Ordering`), and optional `slicer` (`StagePartition`).
+1. Read-only queries in Starlark inspect only the three in-memory snapshots: `plan_for_files` (`PlanFragment`), `buildIndex` (`SymbolIndex`), and optional `slicer` (`StagePartition`).
 2. Host-privileged operations for phases `W1..W8` register in the local trusted call registry and handle preflight checks, pre-merge normalization, regeneration, deterministic adaptations, verification gates, and revertible compensation rounds.
 
 ## Exit codes
@@ -67,5 +67,5 @@ External extensions and `syncup-<domain>` domain packages divide into two trust 
 | Code | Meaning |
 |---|---|
 | `0` | Plan valid, or all stages merged and verified |
-| `1` | Validation error (unclassified path, hard cycle, duplicate scope, broken comparator axiom, invalid rule registry, operation missing from the trusted call registry, missing recorded input) or failing gate (`PausedOnGate`) |
+| `1` | Validation error (unclassified path, hard cycle, duplicate scope, invalid rule registry, operation missing from the trusted call registry, missing recorded input) or failing gate (`PausedOnGate`) |
 | `2` | Unresolved Git index conflicts (`Conflicted(W3)` or `Conflicted(W6)`), listing `allowForce: false` files and their `rationale` |

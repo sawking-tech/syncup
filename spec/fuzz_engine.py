@@ -3,7 +3,7 @@
 
 Generates hundreds of random DAGs, polyglot PlanFragments, impact policies (including
 peer subtree configs in the same folder and at root), unchanged intermediate nodes,
-compareTo tier functions, conflicts, and multi-gate failures, verifying universal
+rule-registry priorities, conflicts, and multi-gate failures, verifying universal
 invariants on every run.
 """
 import random
@@ -55,7 +55,6 @@ def fuzz_planning_invariants(trials: int = 400, seed: int = 20261217) -> None:
         target: Dict[str, str] = {}
         current: Dict[str, str] = {}
         node_files: Dict[str, Set[str]] = {}
-        tiers: Dict[str, int] = {}
 
         # Assign 1..3 files per node; some nodes remain unchanged (to test transitive projection)
         changed_any = False
@@ -67,12 +66,10 @@ def fuzz_planning_invariants(trials: int = 400, seed: int = 20261217) -> None:
             is_changed = rng.random() < 0.7 or (idx == n_nodes - 1 and not changed_any)
             if is_changed:
                 changed_any = True
-            node_tier = rng.randint(0, 3)
             for p in files:
                 base[p] = "v1"
                 target[p] = "v2" if is_changed else "v1"
                 current[p] = "v1-local" if (is_changed and rng.random() < 0.35) else "v1"
-                tiers[p] = node_tier
 
         snaps = Snapshots(base=base, target=target, current=current)
 
@@ -103,6 +100,7 @@ def fuzz_planning_invariants(trials: int = 400, seed: int = 20261217) -> None:
                     merge=rng.choice(list(MergeMode)),
                     gate=rng.choice([False, True]),
                     allow_force=rng.choice([False, True]),
+                    priority=rng.choice([None, -10, 0, 10, 20]),
                     adapt_on_manual=rng.choice([False, True]),
                 )
                 if rng.random() < 0.4:
@@ -113,6 +111,7 @@ def fuzz_planning_invariants(trials: int = 400, seed: int = 20261217) -> None:
                         merge=rng.choice(list(MergeMode)),
                         gate=rng.choice([False, True]),
                         allow_force=rng.choice([False, True]),
+                        priority=rng.choice([None, -10, 0, 10, 20]),
                     )
                 if rng.random() < 0.5:
                     frag_ops[fi].append((nid, rng.choice(["preflight", "pre_merge", "adapt", "gate"]), f"op-{rng.randrange(6)}"))
@@ -131,11 +130,9 @@ def fuzz_planning_invariants(trials: int = 400, seed: int = 20261217) -> None:
             for i in range(n_frags)
         ]
 
-        cmp_fn = (lambda a, b: tiers[a] - tiers[b]) if rng.random() < 0.6 else None
-
         # Invariant 1: Planning succeeds on acyclic hard graph (soft edges NEVER cause cycles!)
         plugins_a = [lambda _s, f=frag: f for frag in fragments]
-        core_a = SyncupCore(snaps, [], plugins_a, trusted, compare_to=cmp_fn)
+        core_a = SyncupCore(snaps, [], plugins_a, trusted)
         plan_a = core_a.plan()
         assert core_a.graph is not None
 
@@ -143,7 +140,7 @@ def fuzz_planning_invariants(trials: int = 400, seed: int = 20261217) -> None:
         perm = list(fragments)
         rng.shuffle(perm)
         plugins_b = [lambda _s, f=frag: f for frag in perm]
-        core_b = SyncupCore(snaps, [], plugins_b, trusted, compare_to=cmp_fn)
+        core_b = SyncupCore(snaps, [], plugins_b, trusted)
         plan_b = core_b.plan()
         assert plan_a == plan_b, f"Trial {t}: non-commutative MERGE!"
         assert core_a.graph.deps == core_b.graph.deps

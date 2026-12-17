@@ -5,8 +5,8 @@ Models the full pipeline with zero domain heuristics hardcoded in the core:
   1. buildIndex (read-only)      -> IndexDelta (moved, deleted)
   2. plan_for_files (read-only)  -> PlanFragment[] (nodes, edges, policy, ops)
   3. Core MERGE                  -> FullGraph (commutative CRDT merge, strict laminar check,
-                                    transitive closure over unchanged nodes, hard/soft precedence,
-                                    compareTo strict-weak-ordering validation)
+                                    transitive closure over unchanged nodes,
+                                    hard/soft precedence including rule-registry priority)
   4. Pluggable slicer(FullGraph) -> StagePlan[] (by_levels, per_node, or custom)
   5. Core VALIDATE               -> 100% diff coverage, no duplicates, hard edges respected,
                                     stage=self isolated, all mutating ops in local trusted registry
@@ -39,6 +39,14 @@ class MergeMode(IntEnum):
     MANUAL_ONLY = 4
 
 
+def _join_priority(a: Optional[int], b: Optional[int]) -> Optional[int]:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return max(a, b)
+
+
 @dataclass(frozen=True)
 class FilePolicy:
     impact: Impact = Impact.NONE
@@ -46,7 +54,12 @@ class FilePolicy:
     merge: MergeMode = MergeMode.AUTO
     gate: bool = False
     allow_force: bool = True
+    priority: Optional[int] = None
     adapt_on_manual: bool = False
+
+    @property
+    def effective_priority(self) -> int:
+        return 0 if self.priority is None else self.priority
 
     def join(self, other: "FilePolicy") -> "FilePolicy":
         return FilePolicy(
@@ -55,6 +68,7 @@ class FilePolicy:
             merge=MergeMode(max(self.merge, other.merge)),
             gate=self.gate or other.gate,
             allow_force=self.allow_force and other.allow_force,
+            priority=_join_priority(self.priority, other.priority),
             adapt_on_manual=self.adapt_on_manual and other.adapt_on_manual,
         )
 
@@ -132,43 +146,6 @@ class ValidationError(Exception):
 
 
 SlicerFn = Callable[[FullGraph], List[List[str]]]
-CompareFn = Callable[[str, str], int]
-
-
-def _sign(val: int) -> int:
-    return -1 if val < 0 else (1 if val > 0 else 0)
-
-
-def validate_comparator(sample: Sequence[str], compare: CompareFn, name: str = "compareTo") -> None:
-    """Verify strict weak ordering axioms (reflexivity, antisymmetry, transitivity) on a sample."""
-    items = list(sample)
-    n = len(items)
-    for i in range(n):
-        self_cmp = _sign(compare(items[i], items[i]))
-        if self_cmp != 0:
-            raise ValidationError(f"Comparator '{name}' violates reflexivity on '{items[i]}': {self_cmp}")
-        for j in range(i + 1, n):
-            ab = _sign(compare(items[i], items[j]))
-            ba = _sign(compare(items[j], items[i]))
-            if ab != -ba:
-                raise ValidationError(
-                    f"Comparator '{name}' violates antisymmetry on ('{items[i]}', '{items[j]}'): ab={ab}, ba={ba}"
-                )
-    for i in range(n):
-        for j in range(n):
-            ab = _sign(compare(items[i], items[j]))
-            if ab > 0:
-                continue
-            for k in range(n):
-                bc = _sign(compare(items[j], items[k]))
-                if bc > 0:
-                    continue
-                ac = _sign(compare(items[i], items[k]))
-                if ac > 0 or ((ab < 0 or bc < 0) and ac >= 0):
-                    raise ValidationError(
-                        f"Comparator '{name}' violates transitivity on "
-                        f"('{items[i]}', '{items[j]}', '{items[k]}'): ab={ab}, bc={bc}, ac={ac}"
-                    )
 
 
 def slice_by_levels(graph: FullGraph) -> List[List[str]]:
@@ -258,7 +235,6 @@ class SyncupCore:
         trusted_ops: Dict[str, Callable[[dict], Tuple[str, str]]],
         slicer: SlicerFn = slice_by_levels,
         held_paths: FrozenSet[str] = frozenset(),
-        compare_to: Optional[CompareFn] = None,
     ):
         self.snap = snapshots
         self.index_plugins = index_plugins
@@ -266,7 +242,6 @@ class SyncupCore:
         self.trusted_ops = trusted_ops
         self.slicer = slicer
         self.held = held_paths
-        self.compare_to = compare_to
         self.graph: Optional[FullGraph] = None
 
         base_idx: Dict[str, str] = {}
@@ -434,27 +409,16 @@ class SyncupCore:
                     if any(p.startswith(folder) for p in node_paths[other]):
                         add_soft(other, n, f"impact:subtree({n})")
 
-        # Layer 3 (soft): Domain compareTo(file_a, file_b) strict weak ordering.
-        if self.compare_to is not None:
-            sample_files = sorted(assigned_diff.keys())[:64]
-            validate_comparator(sample_files, self.compare_to, "compareTo")
-            for i in range(len(active_nodes)):
-                for j in range(i + 1, len(active_nodes)):
-                    ni, nj = active_nodes[i], active_nodes[j]
-                    signs = {
-                        _sign(self.compare_to(pa, pb))
-                        for pa in node_paths[ni]
-                        for pb in node_paths[nj]
-                    }
-                    signs.discard(0)
-                    if len(signs) > 1:
-                        warnings.append(
-                            f"Ignored compareTo between '{ni}' and '{nj}': files inside nodes disagree on order"
-                        )
-                    elif signs == {-1}:
-                        add_soft(nj, ni, f"compareTo({ni}<{nj})")
-                    elif signs == {1}:
-                        add_soft(ni, nj, f"compareTo({nj}<{ni})")
+        # Layer 3 (soft): Rule-registry priority (higher runs earlier; unset defaults to 0).
+        for i in range(len(active_nodes)):
+            for j in range(i + 1, len(active_nodes)):
+                ni, nj = active_nodes[i], active_nodes[j]
+                pi = node_policy[ni].effective_priority
+                pj = node_policy[nj].effective_priority
+                if pi > pj:
+                    add_soft(nj, ni, f"priority({ni}:{pi}>{nj}:{pj})")
+                elif pj > pi:
+                    add_soft(ni, nj, f"priority({nj}:{pj}>{ni}:{pi})")
 
         ops_sorted = {
             t: {ph: sorted(ops) for ph, ops in sorted(ph_map.items())}
@@ -949,35 +913,54 @@ def run_scenarios() -> None:
     assert [st.nodes for st in t_plan] == [["common"], ["app"]]
     print("[OK] S9: transitive dependency preserved when intermediate node is unchanged")
 
-    # S10: compareTo orders unordered tiers (global.json < Directory.Build.props) + broken comparator rejected
-    cmp_snap = Snapshots(
-        base={"Directory.Build.props": "v1", "global.json": "v1", "src/a.cs": "v1", "src/b.cs": "v1"},
-        target={"Directory.Build.props": "v2", "global.json": "v2", "src/a.cs": "v2", "src/b.cs": "v2"},
-        current={"Directory.Build.props": "v1", "global.json": "v1", "src/a.cs": "v1", "src/b.cs": "v1"},
+    # S10: rule-registry priority orders tiers (global.json > Directory.Build.props > default 0 > All.sln)
+    #      and yields to contradicting hard edges with a warning
+    prio_snap = Snapshots(
+        base={"Directory.Build.props": "v1", "global.json": "v1", "src/a.cs": "v1", "src/b.cs": "v1", "All.sln": "v1"},
+        target={"Directory.Build.props": "v2", "global.json": "v2", "src/a.cs": "v2", "src/b.cs": "v2", "All.sln": "v2"},
+        current={"Directory.Build.props": "v1", "global.json": "v1", "src/a.cs": "v1", "src/b.cs": "v1", "All.sln": "v1"},
     )
-    cmp_frag = lambda _s: PlanFragment(
+    prio_frag = lambda _s: PlanFragment(
         source="dotnet",
         nodes={
             "Directory.Build.props": frozenset({"Directory.Build.props"}),
             "global.json": frozenset({"global.json"}),
             "svc-a": frozenset({"src/a.cs"}),
             "svc-b": frozenset({"src/b.cs"}),
+            "All.sln": frozenset({"All.sln"}),
+        },
+        policy={
+            "global.json": FilePolicy(impact=Impact.REPO, priority=20),
+            "Directory.Build.props": FilePolicy(impact=Impact.REPO, priority=10),
+            "All.sln": FilePolicy(priority=-10),
         },
     )
-    def tier(p: str) -> int:
-        if p == "global.json":
-            return 0
-        if p == "Directory.Build.props":
-            return 1
-        return 2
-    cmp_plan = SyncupCore(cmp_snap, [], [cmp_frag], trusted, compare_to=lambda a, b: tier(a) - tier(b)).plan()
-    assert [st.nodes for st in cmp_plan] == [["global.json"], ["Directory.Build.props"], ["svc-a", "svc-b"]]
-    try:
-        SyncupCore(cmp_snap, [], [cmp_frag], trusted, compare_to=lambda a, b: -1).plan()
-        raise AssertionError("Expected broken comparator rejection")
-    except ValidationError as exc:
-        assert "reflexivity" in str(exc) or "antisymmetry" in str(exc)
-    print("[OK] S10: compareTo orders tiers while keeping equal-tier peers batched; broken comparator rejected")
+    prio_plan = SyncupCore(prio_snap, [], [prio_frag], trusted).plan()
+    assert [st.nodes for st in prio_plan] == [
+        ["global.json"],
+        ["Directory.Build.props"],
+        ["svc-a", "svc-b"],
+        ["All.sln"],
+    ]
+    assert FilePolicy().join(FilePolicy(priority=-10)).priority == -10
+    assert FilePolicy(priority=10).join(FilePolicy(priority=20)).priority == 20
+    hard_over_prio_snap = Snapshots(
+        base={"a": "v1", "b": "v1"},
+        target={"a": "v2", "b": "v2"},
+        current={"a": "v1", "b": "v1"},
+    )
+    hard_over_prio_frag = lambda _s: PlanFragment(
+        source="dotnet",
+        nodes={"a": frozenset({"a"}), "b": frozenset({"b"})},
+        edges=(("a", "b"),),
+        policy={"a": FilePolicy(priority=20), "b": FilePolicy(priority=0)},
+    )
+    core_hp = SyncupCore(hard_over_prio_snap, [], [hard_over_prio_frag], trusted)
+    hp_plan = core_hp.plan()
+    assert core_hp.graph is not None
+    assert [st.nodes for st in hp_plan] == [["b"], ["a"]]
+    assert any("Dropped soft edge b -> a (priority(a:20>b:0))" in w for w in core_hp.graph.warnings)
+    print("[OK] S10: rule-registry priority orders tiers, merges cleanly, and yields to hard edges")
 
     # S11: manual-only + opt-in W6 adapt -> Conflicted(W6) -> --continue goes straight to W7 (anti-loop)
     m_snap = Snapshots(

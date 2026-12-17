@@ -4,7 +4,7 @@
 Four proofs over the core mathematical structures:
 1. T1 — Rule-Merge Join-Semilattice Axioms (universal over all policy values):
    Proves commutativity, associativity, and idempotence of FilePolicy.join
-   (impact, stage, merge, gate, allowForce, adaptOnManual) by refuting any
+   (impact, stage, merge, gate, allowForce, priority, adaptOnManual) by refuting any
    counterexample (UNSAT).
 2. T2 — Strict Laminar Family -> Unique Minimal Enclosing Node:
    Proves that under strict laminarity (disjoint or strictly nested scopes for
@@ -13,7 +13,7 @@ Four proofs over the core mathematical structures:
    produces a concrete counterexample (SAT).
 3. T3 — Hard-over-Soft Precedence & Poset Feasibility (MaxSMT):
    Proves that hard dependency DAG + single-consumer coupling (C6) is SAT,
-   promoting a contradicting soft claim (impact hoist / compareTo) to hard is
+   promoting a contradicting soft claim (impact hoist / priority) to hard is
    UNSAT, soft-constraint optimization drops the contradicting claim while
    keeping compatible soft claims (SAT), and hard cycles are UNSAT.
 4. T4 — Mirsky's Theorem / ASAP Critical-Path Optimality:
@@ -40,29 +40,36 @@ def prove_t1_rule_merge_semilattice() -> None:
         merge = z3.Int(f"{prefix}_merge")
         gate = z3.Bool(f"{prefix}_gate")
         allow_force = z3.Bool(f"{prefix}_allow_force")
+        has_prio = z3.Bool(f"{prefix}_has_prio")
+        prio = z3.Int(f"{prefix}_prio")
         adapt_manual = z3.Bool(f"{prefix}_adapt_manual")
         domain = [
             impact >= 0, impact <= 2,
             stage >= 0, stage <= 2,
             merge >= 0, merge <= 4,
+            z3.Implies(z3.Not(has_prio), prio == 0),
         ]
-        return (impact, stage, merge, gate, allow_force, adapt_manual), domain
+        return (impact, stage, merge, gate, allow_force, has_prio, prio, adapt_manual), domain
 
     def z3_max(x, y):
         return z3.If(x >= y, x, y)
 
     def join(p, q):
+        join_has_prio = z3.Or(p[5], q[5])
+        join_prio = z3.If(z3.And(p[5], q[5]), z3_max(p[6], q[6]), z3.If(p[5], p[6], q[6]))
         return (
             z3_max(p[0], q[0]),
             z3_max(p[1], q[1]),
             z3_max(p[2], q[2]),
             z3.Or(p[3], q[3]),
             z3.And(p[4], q[4]),
-            z3.And(p[5], q[5]),
+            join_has_prio,
+            join_prio,
+            z3.And(p[7], q[7]),
         )
 
     def eq(p, q):
-        return z3.And(*[p[i] == q[i] for i in range(6)])
+        return z3.And(*[p[i] == q[i] for i in range(8)])
 
     a, dom_a = make_policy("a")
     b, dom_b = make_policy("b")
